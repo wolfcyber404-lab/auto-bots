@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: '25 */5 * * *' # tiap 5 jam (UTC), digeser biar tidak tabrakan
   workflow_dispatch:
+    inputs:
+      run_seconds:
+        description: 'Durasi bot dalam detik (0 = default)'
+        required: false
+        default: '0'
 
 concurrency:
   group: scrapper
@@ -69,10 +74,14 @@ jobs:
         id: bot
         env:
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+          RUN_SECONDS: ${{ inputs.run_seconds || '0' }}
         run: |
           set +e
+          DUR="${RUN_SECONDS:-}"
+          if [ -z "$DUR" ] || [ "$DUR" = "0" ]; then DUR=19500; fi
+          echo "durasi bot: ${DUR}s"
           cd scrapper
-          timeout --kill-after=30 19500 python3 -u scrapper_auto.py
+          timeout --kill-after=30 "$DUR" python3 -u scrapper_auto.py
           rc=$?
           echo "exit code: $rc"
           # 124/137 = auto-stop tercapai lewat `timeout` -> BUKAN kegagalan
@@ -93,6 +102,6 @@ jobs:
           BOT_NAME: Scrapper
           JOB_STATUS: ${{ steps.bot.outcome || job.status }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RUN_STARTED_AT: ${{ github.run_started_at || '/tmp/run_started_at' }}
+          RUN_STARTED_AT: /tmp/run_started_at
           NOTIFY_ON_SUCCESS: "true"
         run: python3 .github/notify.py
