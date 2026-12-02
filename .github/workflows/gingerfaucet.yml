@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write # untuk heartbeat
 
 jobs:
   run:
@@ -29,6 +29,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # Cadangan waktu mulai untuk notifikasi (github.run_started_at bisa kosong)
       - name: Catat waktu mulai
@@ -37,6 +39,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      # GitHub menonaktifkan scheduled workflow setelah 60 hari tanpa
+      # aktivitas repo. Heartbeat tiap ~30 hari menjaganya tetap hidup.
+      - name: Heartbeat (jaga workflow tetap aktif)
+        run: |
+          LAST=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+          NOW=$(date +%s)
+          if [ $(( NOW - LAST )) -gt 2592000 ]; then
+            date -u +%Y-%m-%dT%H:%M:%SZ > .heartbeat
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .heartbeat
+            git commit -m "chore: heartbeat agar scheduled workflow tetap aktif"
+            git push
+          fi
 
       # Cache browser supaya tidak install Chromium dari nol tiap run.
       - name: Cache Playwright browsers
