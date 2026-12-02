@@ -64,7 +64,10 @@ jobs:
 
       - name: Install dependensi
         run: |
-          pip install requests playwright
+          pip install requests playwright pillow
+          # Verifikasi: kalau ada modul yang kurang, gagal SEKARANG
+          # (bukan diam-diam 0 klaim setelah jalan berjam-jam)
+          python -c "import requests, playwright, PIL; print('dependensi OK — pillow', PIL.__version__)"
           python -m playwright install --with-deps chromium
           command -v Xvfb >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
           command -v node >/dev/null && echo "node: $(command -v node)"
