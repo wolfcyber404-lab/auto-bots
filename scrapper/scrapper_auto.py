@@ -213,9 +213,9 @@ def log(tag, msg, color="W", panel=True):
         if panel:
             DASH.add(text, color)
             DASH.draw()
-    elif sys.stdout.isatty():
-        # hanya cetak ke layar kalau stdout TTY; kalau diarahkan ke file,
-        # barisnya sudah ada di LOG_FILE (hindari baris ganda)
+    elif sys.stdout.isatty() or os.environ.get("CI"):
+        # TTY: cetak seperti biasa. CI (GitHub Actions): stdout bukan TTY,
+        # tapi tetap dicetak supaya log kelihatan di halaman Actions.
         print(f"{C.D}[{ts}]{C.X} {getattr(C, color, '')}{tag}{C.X} {msg}",
               flush=True)
 

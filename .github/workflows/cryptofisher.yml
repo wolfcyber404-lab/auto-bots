@@ -56,4 +56,4 @@ jobs:
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
         run: |
           cd cryptofisher
-          timeout --kill-after=30 19500 python3 cryptofisher_pro.py
+          timeout --kill-after=30 19500 python3 -u cryptofisher_pro.py

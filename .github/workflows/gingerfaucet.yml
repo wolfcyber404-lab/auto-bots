@@ -76,4 +76,4 @@ jobs:
           GINGER_GEMINI_API_KEY: ${{ secrets.GINGER_GEMINI_API_KEY }}
         run: |
           cd gingerfaucet
-          timeout --kill-after=30 18600 python3 gingerfaucet_auto.py
+          timeout --kill-after=30 18600 python3 -u gingerfaucet_auto.py

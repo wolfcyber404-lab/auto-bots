@@ -66,4 +66,4 @@ jobs:
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
         run: |
           cd scrapper
-          timeout --kill-after=30 19500 python3 scrapper_auto.py
+          timeout --kill-after=30 19500 python3 -u scrapper_auto.py
