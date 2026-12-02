@@ -75,14 +75,43 @@ jobs:
         env:
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
           RUN_SECONDS: ${{ inputs.run_seconds || '0' }}
+          # heartbeat: status berkala ke Telegram selama bot berjalan
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: Scrapper
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: /tmp/run_started_at
+          HEARTBEAT_SECONDS: "300"
+          HEARTBEAT_LOG: /tmp/bot.log
         run: |
           set +e
           DUR="${RUN_SECONDS:-}"
           if [ -z "$DUR" ] || [ "$DUR" = "0" ]; then DUR=19500; fi
           echo "durasi bot: ${DUR}s"
+          export RUN_DURATION="$DUR"
+
+          # heartbeat Telegram berkala (default tiap 300 detik / 5 menit)
+          HB_SECS="${HEARTBEAT_SECONDS:-300}"
+          HB_STOP=/tmp/hb_stop_$$
+          rm -f "$HB_STOP"
+          (
+            while true; do
+              sleep "$HB_SECS"
+              [ -f "$HB_STOP" ] && break
+              python3 "$GITHUB_WORKSPACE/.github/notify.py" --heartbeat || true
+            done
+          ) &
+          HB_PID=$!
+          echo "heartbeat Telegram tiap ${HB_SECS}s (pid $HB_PID)"
+
           cd scrapper
-          timeout --kill-after=30 "$DUR" python3 -u scrapper_auto.py
-          rc=$?
+          timeout --kill-after=30 "$DUR" python3 -u scrapper_auto.py 2>&1 | tee /tmp/bot.log
+          rc=${PIPESTATUS[0]}
+
+          touch "$HB_STOP"
+          kill "$HB_PID" 2>/dev/null
+          wait "$HB_PID" 2>/dev/null
+
           echo "exit code: $rc"
           # 124/137 = auto-stop tercapai lewat `timeout` -> BUKAN kegagalan
           if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then

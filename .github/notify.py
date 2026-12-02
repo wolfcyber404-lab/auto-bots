@@ -17,10 +17,19 @@ Dipakai oleh workflow di .github/workflows/*.yml dengan step:
 
 Stdlib saja — tidak butuh dependensi tambahan.
 Gagal kirim tidak pernah membuat job ikut gagal.
+
+Mode heartbeat (dipakai langkah bot selama berjalan, bukan di akhir run):
+
+    python3 .github/notify.py --heartbeat
+
+Mengirim pesan "masih berjalan" + durasi + baris log terakhir.
+Interval diatur lewat env HEARTBEAT_SECONDS (default 300 = 5 menit)
+oleh loop di langkah `run:` workflow.
 """
 import datetime as _dt
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -111,6 +120,65 @@ def build_message():
     return "\n".join(lines)
 
 
+def _last_log_line(path, maxlen=160):
+    """Baris log bot terakhir yang berguna (dibaca dari ekor file).
+
+    Baris dipilih dari belakang; yang cocok format jam log (HH:MM:SS)
+    diprioritaskan supaya potongan JSON error tidak ikut tampil.
+    """
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 65536))
+            chunk = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    lines = chunk.splitlines()
+    if size > 65536 and lines:
+        lines = lines[1:]  # buang baris pertama yang mungkin terpotong
+    for ln in reversed(lines):
+        s = ln.strip()
+        if re.match(r"^\d{1,2}:\d{2}:\d{2}\b", s):
+            return s[:maxlen]
+    for ln in reversed(lines):
+        if ln.strip():
+            return ln.strip()[:maxlen]
+    return ""
+
+
+def build_heartbeat():
+    """Pesan 'masih berjalan' — dikirim berkala selama bot beroperasi."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        print("heartbeat dilewati: token/chat_id kosong")
+        return None
+
+    bot = os.environ.get("BOT_NAME", "Bot").strip()
+    run_url = os.environ.get("RUN_URL", "").strip()
+    started = _resolve_start_time()
+    now = _dt.datetime.now(_dt.timezone.utc)
+
+    lines = [f"💓 {bot} — MASIH BERJALAN"]
+    if started:
+        elapsed = (now - started).total_seconds()
+        total = os.environ.get("RUN_DURATION", "").strip()
+        row = f"Berjalan: {_dur(elapsed)}"
+        if total.isdigit() and int(total) > 0:
+            row += f" dari {_dur(int(total))}"
+        lines.append(row)
+
+    last = _last_log_line(os.environ.get("HEARTBEAT_LOG", "/tmp/bot.log"))
+    if last:
+        lines.append(f"Log: {last}")
+
+    lines.append(f"Waktu: {_clock(now)}")
+    if run_url:
+        lines.append(run_url)
+    return "\n".join(lines)
+
+
 def send(text, token, chat_id):
     data = urllib.parse.urlencode({
         "chat_id": chat_id,
@@ -128,13 +196,17 @@ def send(text, token, chat_id):
 def main():
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    text = build_message()
+    heartbeat = "--heartbeat" in sys.argv
+    text = build_heartbeat() if heartbeat else build_message()
     if not text:
         return 0
     try:
         resp = send(text, token, chat_id)
-        print("notifikasi terkirim" if resp.get("ok")
-              else f"notifikasi gagal: {resp}")
+        if resp.get("ok"):
+            print("notifikasi terkirim" if not heartbeat
+                  else "heartbeat terkirim")
+        else:
+            print(f"notifikasi gagal: {resp}")
     except (urllib.error.URLError, OSError, ValueError) as e:
         # jangan pernah menjatuhkan job hanya karena notifikasi gagal
         print(f"notifikasi gagal dikirim: {e}")
