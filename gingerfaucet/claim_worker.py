@@ -75,6 +75,51 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 BASE_DEBUG = "/tmp/gf_dbg"
 os.makedirs(BASE_DEBUG, exist_ok=True)
 
+# --------------------------------------------------------------------------
+# Rate limiter Gemini (adaptif)
+# --------------------------------------------------------------------------
+# Bukti dari run 1 jam di Actions: menit dengan <4 panggilan nyaris tak
+# pernah kena 429, menit dengan >=6 panggilan gagal rata-rata 8x.
+# Karena itu panggilan dijeda minimal GEMINI_GAP_MIN, dan saat kena 429
+# jeda dilipatgandakan supaya kuota punya waktu pulih — bukan dipaksa
+# terus yang justru memperparah (gagal -> balasan cepat -> makin banyak
+# panggilan -> makin banyak gagal).
+GEMINI_GAP_MIN = 18.0     # detik minimum antar panggilan (~3,3/menit)
+GEMINI_GAP_MAX = 90.0     # detik maksimum saat 429 berturut-turut
+_G = {"last": 0.0, "gap": GEMINI_GAP_MIN, "fails": 0}
+
+
+def _gemini_call(url, body, log, timeout=60):
+    """POST ke Gemini dengan jeda adaptif. Return Response atau None."""
+    wait = _G["gap"] - (time.time() - _G["last"])
+    if wait > 0:
+        time.sleep(wait)
+    _G["last"] = time.time()
+    try:
+        r = requests.post(url, json=body, timeout=timeout)
+    except requests.RequestException as e:
+        log(f"Gemini error jaringan: {e}")
+        return None
+    if r.status_code == 200:
+        if _G["fails"]:
+            log(f"Gemini pulih setelah {_G['fails']}x HTTP 429")
+        _G["fails"] = 0
+        _G["gap"] = max(GEMINI_GAP_MIN, _G["gap"] * 0.9)
+        return r
+    if r.status_code == 429:
+        _G["fails"] += 1
+        _G["gap"] = min(GEMINI_GAP_MAX, _G["gap"] * 1.7 + 12)
+        log(f"Gemini HTTP 429 (ke-{_G['fails']} berturut) — "
+            f"jeda berikutnya {_G['gap']:.0f}s")
+        return None
+    log(f"Gemini HTTP {r.status_code}: {r.text[:200]}")
+    return None
+
+
+def _gemini_throttled():
+    """True bila Gemini menolak 429 berturut-turut — hentikan challenge."""
+    return _G["fails"] >= 3
+
 
 def gemini_pick_tiles(api_key, prompt, img_b64, n_tiles, log):
     url = ("https://generativelanguage.googleapis.com/v1beta/models/"
@@ -95,13 +140,8 @@ def gemini_pick_tiles(api_key, prompt, img_b64, n_tiles, log):
         }],
         "generationConfig": {"temperature": 0, "maxOutputTokens": 256},
     }
-    try:
-        r = requests.post(url, json=body, timeout=60)
-    except requests.RequestException as e:
-        log(f"Gemini error jaringan: {e}")
-        return None
-    if r.status_code != 200:
-        log(f"Gemini HTTP {r.status_code}: {r.text[:200]}")
+    r = _gemini_call(url, body, log, timeout=60)
+    if r is None:
         return None
     try:
         txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -141,13 +181,8 @@ def gemini_pick_coords(api_key, prompt, img_b64, log):
         }],
         "generationConfig": {"temperature": 0, "maxOutputTokens": 512},
     }
-    try:
-        r = requests.post(url, json=body, timeout=60)
-    except requests.RequestException as e:
-        log(f"Gemini error jaringan: {e}")
-        return None
-    if r.status_code != 200:
-        log(f"Gemini HTTP {r.status_code}: {r.text[:200]}")
+    r = _gemini_call(url, body, log, timeout=60)
+    if r is None:
         return None
     try:
         txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -230,13 +265,8 @@ def gemini_pick_cells(api_key, prompt, img_b64, log):
         }],
         "generationConfig": {"temperature": 0, "maxOutputTokens": 300},
     }
-    try:
-        r = requests.post(url, json=body, timeout=90)
-    except requests.RequestException as e:
-        log(f"Gemini error jaringan: {e}")
-        return None
-    if r.status_code != 200:
-        log(f"Gemini HTTP {r.status_code}: {r.text[:200]}")
+    r = _gemini_call(url, body, log, timeout=90)
+    if r is None:
         return None
     try:
         txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -316,13 +346,8 @@ def gemini_pick_drag(api_key, prompt, img_b64, log):
         }],
         "generationConfig": {"temperature": 0, "maxOutputTokens": 200},
     }
-    try:
-        r = requests.post(url, json=body, timeout=90)
-    except requests.RequestException as e:
-        log(f"Gemini error jaringan: {e}")
-        return None
-    if r.status_code != 200:
-        log(f"Gemini HTTP {r.status_code}: {r.text[:200]}")
+    r = _gemini_call(url, body, log, timeout=90)
+    if r is None:
         return None
     try:
         txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -448,6 +473,10 @@ class Claimer:
         cf = self._challenge_frame(page)
         api_key = self.cfg.get("GEMINI_API_KEY", "")
         for rnd in range(1, 11):
+            if _gemini_throttled():
+                log(f"Round {rnd:02d}: Gemini dibatasi HTTP 429 berturut — "
+                    "berhenti dari challenge ini dulu")
+                break
             # tunggu: DOM grid siap ATAU canvas muncul
             kind = None
             for _ in range(25):
