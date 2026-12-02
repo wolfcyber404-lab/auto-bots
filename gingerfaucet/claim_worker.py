@@ -71,26 +71,52 @@ Object.defineProperty(navigator, 'platform', {get: () => 'Win32'});
 # --------------------------------------------------------------------------
 # Gemini
 # --------------------------------------------------------------------------
-GEMINI_MODEL = "gemini-3.5-flash-lite"
+# Kuota free tier Google dihitung PER MODEL: 500 request/hari/model
+# (bukti: error resmi "generate_content_free_tier_requests, limit: 500,
+# model: gemini-3.5-flash-lite"). Karena itu model dirotasi saat kuota
+# satu model habis — tiap model punya kuota sendiri.
+# Ketiganya diverifikasi hidup (HTTP 200, teks DAN gambar).
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.1-flash-lite",
+]
+GEMINI_MODEL = GEMINI_MODELS[0]
 BASE_DEBUG = "/tmp/gf_dbg"
 os.makedirs(BASE_DEBUG, exist_ok=True)
 
 # --------------------------------------------------------------------------
-# Rate limiter Gemini (adaptif)
+# Rate limiter Gemini (adaptif + rotasi model + blokir kedaluwarsa)
 # --------------------------------------------------------------------------
 # Bukti dari run 1 jam di Actions: menit dengan <4 panggilan nyaris tak
 # pernah kena 429, menit dengan >=6 panggilan gagal rata-rata 8x.
 # Karena itu panggilan dijeda minimal GEMINI_GAP_MIN, dan saat kena 429
-# jeda dilipatgandakan supaya kuota punya waktu pulih — bukan dipaksa
-# terus yang justru memperparah (gagal -> balasan cepat -> makin banyak
-# panggilan -> makin banyak gagal).
+# jeda dilipatgandakan supaya kuota punya waktu pulih.
+# Tiga pelajaran dari run 46944951157 (0 klaim):
+#   1. Kuota harian 500/model -> saat satu model habis, pindah model.
+#   2. fails >= 3 dulu BLOKIR PERMANEN (tak pernah reset karena tak ada
+#      panggilan lagi) -> deadlock 1 sisa run. Sekarang blokir kedaluwarsa
+#      setelah GEMINI_BLOCK_SEC lalu diizinkan probe lagi.
+#   3. Satu panggilan 429 jangan langsung menghentikan challenge — hanya
+#      3 berturut-turut, dan itupun cuma sementara.
 GEMINI_GAP_MIN = 18.0     # detik minimum antar panggilan (~3,3/menit)
 GEMINI_GAP_MAX = 90.0     # detik maksimum saat 429 berturut-turut
-_G = {"last": 0.0, "gap": GEMINI_GAP_MIN, "fails": 0}
+GEMINI_BLOCK_SEC = 300.0  # durasi blokir setelah 3x429 (lalu probe lagi)
+_G = {"last": 0.0, "gap": GEMINI_GAP_MIN, "fails": 0,
+      "block_until": 0.0, "model_i": 0}
+
+
+def _gemini_model():
+    return GEMINI_MODELS[_G["model_i"] % len(GEMINI_MODELS)]
+
+
+def _gemini_url(api_key):
+    return ("https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{_gemini_model()}:generateContent?key={api_key}")
 
 
 def _gemini_call(url, body, log, timeout=60):
-    """POST ke Gemini dengan jeda adaptif. Return Response atau None."""
+    """POST ke Gemini dengan jeda adaptif + rotasi model saat 429."""
     wait = _G["gap"] - (time.time() - _G["last"])
     if wait > 0:
         time.sleep(wait)
@@ -102,28 +128,45 @@ def _gemini_call(url, body, log, timeout=60):
         return None
     if r.status_code == 200:
         if _G["fails"]:
-            log(f"Gemini pulih setelah {_G['fails']}x HTTP 429")
+            log(f"Gemini pulih setelah {_G['fails']}x HTTP 429 "
+                f"(model {_gemini_model()})")
         _G["fails"] = 0
+        _G["block_until"] = 0.0
         _G["gap"] = max(GEMINI_GAP_MIN, _G["gap"] * 0.9)
         return r
     if r.status_code == 429:
         _G["fails"] += 1
         _G["gap"] = min(GEMINI_GAP_MAX, _G["gap"] * 1.7 + 12)
-        log(f"Gemini HTTP 429 (ke-{_G['fails']} berturut) — "
-            f"jeda berikutnya {_G['gap']:.0f}s")
+        log(f"Gemini HTTP 429 (ke-{_G['fails']} berturut, "
+            f"model {_gemini_model()}) — jeda berikutnya {_G['gap']:.0f}s")
+        if _G["fails"] >= 3 and not _G["block_until"]:
+            # kuota model ini habis: rotasi ke model berikutnya (kuota
+            # terpisah per model) DAN blokir sementara supaya challenge
+            # tidak membuang waktu — blokir kedaluwarsa, bukan permanen
+            _G["model_i"] += 1
+            _G["block_until"] = time.time() + GEMINI_BLOCK_SEC
+            log(f"Gemini 429x3 berturut -> rotasi model "
+                f"{_gemini_model()}, blokir {GEMINI_BLOCK_SEC:.0f}s "
+                f"(kedaluwarsa, bukan permanen)")
         return None
     log(f"Gemini HTTP {r.status_code}: {r.text[:200]}")
     return None
 
 
 def _gemini_throttled():
-    """True bila Gemini menolak 429 berturut-turut — hentikan challenge."""
-    return _G["fails"] >= 3
+    """True bila Gemini sedang diblokir SEJAK 429x3 — blokir kedaluwarsa."""
+    if _G["block_until"] and time.time() >= _G["block_until"]:
+        # waktunya probe lagi: reset penghitung supaya deadlock lama tak
+        # terbentuk; kalau masih 429, blokir dibentuk ulang oleh _gemini_call
+        _G["fails"] = 0
+        _G["block_until"] = 0.0
+        _G["gap"] = GEMINI_GAP_MIN
+        return False
+    return bool(_G["block_until"])
 
 
 def gemini_pick_tiles(api_key, prompt, img_b64, n_tiles, log):
-    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{GEMINI_MODEL}:generateContent?key={api_key}")
+    url = _gemini_url(api_key)
     body = {
         "contents": [{
             "parts": [
@@ -159,8 +202,7 @@ def gemini_pick_tiles(api_key, prompt, img_b64, n_tiles, log):
 
 def gemini_pick_coords(api_key, prompt, img_b64, log):
     """Challenge canvas: minta pusat [x,y] piksel tiap objek yang cocok."""
-    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{GEMINI_MODEL}:generateContent?key={api_key}")
+    url = _gemini_url(api_key)
     body = {
         "contents": [{
             "parts": [
@@ -242,8 +284,7 @@ def gemini_pick_cells(api_key, prompt, img_b64, log):
 
     Return list of (col_idx, row_idx) 0-based, atau None kalau gagal.
     """
-    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{GEMINI_MODEL}:generateContent?key={api_key}")
+    url = _gemini_url(api_key)
     body = {
         "contents": [{
             "parts": [
@@ -325,8 +366,7 @@ def gemini_pick_drag(api_key, prompt, img_b64, log):
 
     Instruksi drag selalu berpasangan: objek yang digerakkan -> tujuan.
     """
-    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{GEMINI_MODEL}:generateContent?key={api_key}")
+    url = _gemini_url(api_key)
     body = {
         "contents": [{
             "parts": [
