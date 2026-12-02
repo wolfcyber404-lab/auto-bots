@@ -865,6 +865,15 @@ class Claimer:
             resp = ri.value
             txt = resp.text()
             log(f"Claim HTTP {resp.status}: {txt[:250]}")
+            low = txt.lower()
+            # 429 dari SITUS (bukan Gemini): kuota klaim harian ~50/hari
+            # (bukti 2 Des: ~47-50 klaim sukses lalu 429 terus sampai hari
+            # berganti; XP klaim juga mentok 200/200). Jangan dihitung
+            # sebagai error browser & jangan solve captcha tiap menit.
+            if resp.status == 429 and (
+                    "rate limit" in low or "daily" in low
+                    or "too many" in low):
+                return "ratelimited"
             try:
                 data = resp.json()
                 if data.get("success") is True or data.get("paid") is True:
@@ -913,10 +922,31 @@ def claim_loop(cfg, _state, _stop, log):
 
         if result == "paid":
             _state["claims"] = _state.get("claims", 0) + 1
+            _state["claim_rl"] = 0   # kuota harian pulih -> reset penghitung
             failures = 0
             amt = getattr(claimer, "last_amount", None)
             extra = f" +{amt} LTC" if amt else ""
             log(f"SUDAH MASUK KE FAUCETPAY #{_state['claims']}{extra}")
+        elif result == "ratelimited":
+            # Kuota klaim harian situs habis -> jangan buang-buang hCaptcha
+            # & Gemini. Cek ulang tiap 30 menit; kalau masih 429 terus
+            # sampai 8x (4 jam), tidur sampai pergantian hari UTC.
+            rl = _state.get("claim_rl", 0) + 1
+            _state["claim_rl"] = rl
+            if rl >= 8:
+                # tidur sampai pergantian hari UTC (00:00 UTC berikutnya)
+                # aritmetika epoch murni -> selalu UTC, bebas zona lokal
+                now = time.time()
+                next_mid = now - (now % 86400) + 86400
+                sleep_s = min(max(next_mid - now + 60, 600), 6 * 3600)
+                log(f"Klaim 429 x{rl} (kuota harian) -> tidur "
+                    f"{sleep_s/3600:.1f} jam (sampai pergantian hari UTC)")
+            else:
+                sleep_s = 1800
+                log(f"Klaim 429 rate limit situs (ke-{rl}) -> jeda "
+                    f"{sleep_s//60} menit, tak menghitung sebagai error")
+            _stop.wait(sleep_s)
+            continue
         elif result == "error":
             failures += 1
             _state["claim_errors"] = _state.get("claim_errors", 0) + 1
