@@ -25,6 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Cadangan waktu mulai untuk notifikasi (github.run_started_at bisa kosong)
+      - name: Catat waktu mulai
+        run: date -u +%Y-%m-%dT%H:%M:%SZ > /tmp/run_started_at
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -71,9 +75,33 @@ jobs:
           PY
 
       - name: Jalankan bot (auto-stop 5j10m)
+        id: bot
         env:
           GINGER_FAAS_SESSION: ${{ secrets.GINGER_FAAS_SESSION }}
           GINGER_GEMINI_API_KEY: ${{ secrets.GINGER_GEMINI_API_KEY }}
         run: |
+          set +e
           cd gingerfaucet
           timeout --kill-after=30 18600 python3 -u gingerfaucet_auto.py
+          rc=$?
+          echo "exit code: $rc"
+          # 124/137 = auto-stop tercapai lewat `timeout` -> BUKAN kegagalan
+          if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
+            echo "auto-stop tercapai — dianggap normal"
+            exit 0
+          fi
+          exit $rc
+
+      # Berjalan walau langkah sebelumnya gagal/dibatalkan.
+      - name: Notifikasi Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: Gingerfaucet
+          JOB_STATUS: ${{ steps.bot.outcome || job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: ${{ github.run_started_at || '/tmp/run_started_at' }}
+          NOTIFY_ON_SUCCESS: "true"
+        run: python3 .github/notify.py

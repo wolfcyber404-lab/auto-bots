@@ -26,6 +26,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Cadangan waktu mulai untuk notifikasi (github.run_started_at bisa kosong)
+      - name: Catat waktu mulai
+        run: date -u +%Y-%m-%dT%H:%M:%SZ > /tmp/run_started_at
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -62,8 +66,33 @@ jobs:
           PY
 
       - name: Jalankan bot (auto-stop 5j25m)
+        id: bot
         env:
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
         run: |
+          set +e
           cd scrapper
           timeout --kill-after=30 19500 python3 -u scrapper_auto.py
+          rc=$?
+          echo "exit code: $rc"
+          # 124/137 = auto-stop tercapai lewat `timeout` -> BUKAN kegagalan
+          if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
+            echo "auto-stop tercapai — dianggap normal"
+            exit 0
+          fi
+          exit $rc
+
+      # Berjalan walau langkah sebelumnya gagal/dibatalkan.
+      # Gagal kirim notifikasi tidak pernah menjatuhkan job (continue-on-error).
+      - name: Notifikasi Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: Scrapper
+          JOB_STATUS: ${{ steps.bot.outcome || job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: ${{ github.run_started_at || '/tmp/run_started_at' }}
+          NOTIFY_ON_SUCCESS: "true"
+        run: python3 .github/notify.py
