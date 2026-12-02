@@ -1,0 +1,59 @@
+# CryptoFisher PRO — jalan 24/7 di GitHub Actions (gratis, tanpa kartu).
+# Pola sama dengan telegram-ai-bot: auto-stop sebelum batas 6 jam,
+# lalu jadwal tiap 5 jam menjalankan lagi.
+
+name: CryptoFisher
+
+on:
+  schedule:
+    - cron: '10 */5 * * *' # tiap 5 jam (UTC)
+  workflow_dispatch:
+
+concurrency:
+  group: cryptofisher
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340 # batas keras 5j40m
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependensi
+        run: pip install requests
+
+      # Cookie & email tidak pernah ada di kode — diisi dari GitHub Secrets.
+      - name: Siapkan config (isi cookie & email dari Secret)
+        env:
+          CRYPTOFISHER_COOKIE: ${{ secrets.CRYPTOFISHER_COOKIE }}
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+        run: |
+          python - <<'PY'
+          import json, os
+          p = "cryptofisher/cf_pro_config.json"
+          c = json.load(open(p))
+          c["cookie"] = os.environ.get("CRYPTOFISHER_COOKIE", "")
+          if os.environ.get("FAUCETPAY_EMAIL"):
+              c["wd_email"] = os.environ["FAUCETPAY_EMAIL"]
+          if not c["cookie"].strip():
+              raise SystemExit("CRYPTOFISHER_COOKIE kosong — isi di Settings > Secrets")
+          json.dump(c, open(p, "w"), indent=2, ensure_ascii=False)
+          print("config siap (cookie & email terisi dari Secret)")
+          PY
+
+      - name: Jalankan bot (auto-stop 5j25m)
+        env:
+          CRYPTOFISHER_COOKIE: ${{ secrets.CRYPTOFISHER_COOKIE }}
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+        run: |
+          cd cryptofisher
+          timeout --kill-after=30 19500 python3 cryptofisher_pro.py

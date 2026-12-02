@@ -1,0 +1,31 @@
+{
+  "_note": "TANPA FLAG - semua di sini. auto_upgrade & auto_wd adalah fokus. wd_keep_for_upgrade=true -> sebelum WD, saldo disisakan sebesar biaya 1 level trait berikutnya; urutannya WD dulu lalu upgrade.",
+  "email": "",
+  "http_timeout": 30,
+  "loop_seconds": 60,
+  "min_sleep": 1.5,
+  "max_sleep": 4.0,
+  "log_every_n": 20,
+  "dashboard": false,
+  "auto_upgrade": true,
+  "upgrade_priority": [
+    "strength",
+    "charm",
+    "looks"
+  ],
+  "max_trait_level": 50,
+  "max_upgrades_per_day": 4,
+  "auto_rig_unlock": true,
+  "auto_present": true,
+  "screws_reserve": 20,
+  "auto_alloc": true,
+  "auto_wd": true,
+  "wd_keep_for_upgrade": true,
+  "wd_reserve": 0.0,
+  "auto_faucet": true,
+  "auto_spin": true,
+  "auto_streak": true,
+  "auto_gift": true,
+  "auto_quests": true,
+  "auto_ptc": false
+}

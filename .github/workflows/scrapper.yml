@@ -1,0 +1,69 @@
+# Scrapper Auto (TRX/DOGE/PEPE/BTC/LTC) — jalan 24/7 di GitHub Actions.
+# Login otomatis pakai email FaucetPay (passwordless), jadi tidak ada
+# cookie yang perlu disimpan. Tidak butuh dependensi eksternal.
+
+name: Scrapper
+
+on:
+  schedule:
+    - cron: '25 */5 * * *' # tiap 5 jam (UTC), digeser biar tidak tabrakan
+  workflow_dispatch:
+
+concurrency:
+  group: scrapper
+  cancel-in-progress: false
+
+permissions:
+  contents: write # untuk heartbeat
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # GitHub menonaktifkan scheduled workflow setelah 60 hari tanpa
+      # aktivitas repo. Heartbeat tiap ~30 hari menjaganya tetap hidup.
+      - name: Heartbeat (jaga workflow tetap aktif)
+        run: |
+          LAST=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+          NOW=$(date +%s)
+          if [ $(( NOW - LAST )) -gt 2592000 ]; then
+            date -u +%Y-%m-%dT%H:%M:%SZ > .heartbeat
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .heartbeat
+            git commit -m "chore: heartbeat agar scheduled workflow tetap aktif"
+            git push
+          fi
+
+      - name: Siapkan config (isi email FaucetPay dari Secret)
+        env:
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+        run: |
+          python - <<'PY'
+          import json, os
+          p = "scrapper/scrapper_config.json"
+          c = json.load(open(p))
+          if os.environ.get("FAUCETPAY_EMAIL"):
+              c["email"] = os.environ["FAUCETPAY_EMAIL"]
+          if not (c.get("email") or "").strip():
+              raise SystemExit("FAUCETPAY_EMAIL kosong — isi di Settings > Secrets")
+          json.dump(c, open(p, "w"), indent=2, ensure_ascii=False)
+          print("config siap (email terisi dari Secret)")
+          PY
+
+      - name: Jalankan bot (auto-stop 5j25m)
+        env:
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+        run: |
+          cd scrapper
+          timeout --kill-after=30 19500 python3 scrapper_auto.py

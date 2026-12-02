@@ -1,0 +1,79 @@
+# Gingerfaucet Auto — jalan 24/7 di GitHub Actions.
+# Butuh Chromium (Playwright) + Xvfb + Gemini API key untuk solve hCaptcha.
+# Durasi bot dibuat lebih pendek (5j10m) karena instalasi browser tiap run
+# butuh beberapa menit.
+
+name: Gingerfaucet
+
+on:
+  schedule:
+    - cron: '40 */5 * * *' # tiap 5 jam (UTC), digeser biar tidak tabrakan
+  workflow_dispatch:
+
+concurrency:
+  group: gingerfaucet
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Cache browser supaya tidak install Chromium dari nol tiap run.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('**/claim_worker.py') }}
+
+      - name: Install dependensi
+        run: |
+          pip install requests playwright
+          python -m playwright install --with-deps chromium
+          command -v Xvfb >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
+          command -v node >/dev/null && echo "node: $(command -v node)"
+          command -v Xvfb >/dev/null && echo "Xvfb: $(command -v Xvfb)"
+
+      - name: Siapkan config (isi session & Gemini key dari Secret)
+        env:
+          GINGER_FAAS_SESSION: ${{ secrets.GINGER_FAAS_SESSION }}
+          GINGER_GEMINI_API_KEY: ${{ secrets.GINGER_GEMINI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os, pathlib
+          p = pathlib.Path("gingerfaucet/config.env")
+          lines = []
+          for line in p.read_text().splitlines():
+              if line.startswith("FAAS_SESSION="):
+                  v = os.environ.get("GINGER_FAAS_SESSION", "")
+                  if not v.strip():
+                      raise SystemExit("GINGER_FAAS_SESSION kosong — isi di Settings > Secrets")
+                  lines.append("FAAS_SESSION=" + v.strip())
+              elif line.startswith("GEMINI_API_KEY="):
+                  v = os.environ.get("GINGER_GEMINI_API_KEY", "")
+                  if not v.strip():
+                      raise SystemExit("GINGER_GEMINI_API_KEY kosong — isi di Settings > Secrets")
+                  lines.append("GEMINI_API_KEY=" + v.strip())
+              else:
+                  lines.append(line)
+          p.write_text("\n".join(lines) + "\n")
+          print("config.env siap (session & Gemini key terisi dari Secret)")
+          PY
+
+      - name: Jalankan bot (auto-stop 5j10m)
+        env:
+          GINGER_FAAS_SESSION: ${{ secrets.GINGER_FAAS_SESSION }}
+          GINGER_GEMINI_API_KEY: ${{ secrets.GINGER_GEMINI_API_KEY }}
+        run: |
+          cd gingerfaucet
+          timeout --kill-after=30 18600 python3 gingerfaucet_auto.py
