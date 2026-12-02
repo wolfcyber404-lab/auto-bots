@@ -1,0 +1,81 @@
+name: Test Heartbeat
+
+# Uji cepat notifikasi berkala (heartbeat) ke Telegram tanpa menjalankan bot.
+# Dipakai manual lewat workflow_dispatch, lalu dihapus/diabaikan.
+
+on:
+  workflow_dispatch:
+    inputs:
+      interval:
+        description: 'Interval heartbeat (detik)'
+        required: false
+        default: '20'
+      kali:
+        description: 'Berapa kali kirim heartbeat'
+        required: false
+        default: '3'
+
+concurrency:
+  group: test-heartbeat
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Catat waktu mulai
+        run: date -u +%Y-%m-%dT%H:%M:%SZ > /tmp/run_started_at
+
+      - name: Loop heartbeat
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: Test Heartbeat (GitHub Actions)
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: /tmp/run_started_at
+          RUN_DURATION: '90'
+          HEARTBEAT_SECONDS: ${{ inputs.interval || '20' }}
+          HEARTBEAT_LOG: /tmp/bot.log
+          KALI: ${{ inputs.kali || '3' }}
+        run: |
+          set +e
+
+          # log bot palsu yang tumbuh, meniru isi run sungguhan
+          ( for i in $(seq 1 80); do
+              echo "$(date -u +%H:%M:%S)  Menunggu 5s (balance=0.00044508 LTC, claims=$i)" >> /tmp/bot.log
+              echo "$(date -u +%H:%M:%S)  Challenge muncul → solve dengan Gemini" >> /tmp/bot.log
+              sleep 3
+            done ) &
+          FAKE=$!
+
+          # ===== BLOK PERSIS DARI LANGKAH BOT =====
+          HB_SECS="${HEARTBEAT_SECONDS:-300}"
+          HB_STOP=/tmp/hb_stop_$$
+          rm -f "$HB_STOP"
+          (
+            while true; do
+              sleep "$HB_SECS"
+              [ -f "$HB_STOP" ] && break
+              python3 "$GITHUB_WORKSPACE/.github/notify.py" --heartbeat || true
+            done
+          ) &
+          HB_PID=$!
+          echo "heartbeat Telegram tiap ${HB_SECS}s (pid $HB_PID)"
+
+          sleep $(( HB_SECS * KALI + 5 ))
+
+          touch "$HB_STOP"
+          kill "$HB_PID" 2>/dev/null
+          wait "$HB_PID" 2>/dev/null
+          kill $FAKE 2>/dev/null
+          echo "loop dihentikan dengan bersih ✓"
