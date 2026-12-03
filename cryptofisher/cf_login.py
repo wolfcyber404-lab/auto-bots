@@ -27,6 +27,8 @@ PASSWORD = os.environ.get("CF_PASSWORD", "").strip()
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 # rotasi model (kuota free tier 500/hari PER MODEL)
+# lite DULU: cepat & jarang kena 429; model kuat hanya cadangan (sering
+# 429/503 — memakainya duluan bikin tiap panggilan lambat puluhan detik).
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-flash-lite-latest",
@@ -101,6 +103,8 @@ def _to_pixels(nums, W, H):
         melebihi batas, jangan dijepit ke pojok (klik jadi meleset ke sudut);
         skalakan proporsional ke batas gambar.
     """
+    if not nums:
+        return []
     xs = [n[0] for n in nums]
     ys = [n[1] for n in nums]
     if max(xs) <= 100 and max(ys) <= 100:
@@ -116,6 +120,303 @@ def _to_pixels(nums, W, H):
     s = min(sx, sy, 1.0)
     return [(min(max(x * s, 0), W - 1), min(max(y * s, 0), H - 1))
             for x, y in nums]
+
+
+# penanda "jawaban tak terbaca" -> coba model berikutnya dalam rotasi
+UNREADABLE = object()
+
+_NUMWORDS = {"two": 2, "both": 2, "three": 3, "four": 4, "five": 5,
+             "six": 6, "seven": 7, "eight": 8, "nine": 9}
+
+
+def _expected_count(prompt):
+    """Jumlah jawaban yang diminta teks prompt, kalau disebut eksplisit.
+
+    "Click the 2 ARROWS..." -> 2 ; "Which three animals..." -> 3 ;
+    "Click on the TWO loops" -> 2 ; "Click it" -> 1.
+    -> None kalau tak disebut (mis. "click them all" bebas).
+    Dipakai supaya verify tak memilih 6 padahal cuma 2 yang diminta.
+    """
+    p = (prompt or "").lower()
+    m = re.search(r"\b(two|three|four|five|six|seven|eight|nine|both|\d+)\b",
+                  p)
+    if m:
+        w = m.group(1)
+        if w.isdigit():
+            return max(1, min(int(w), 9))
+        return _NUMWORDS.get(w)
+    if re.search(r"\bclick it\b", p):
+        return 1
+    return None
+
+
+def _pct_text(prompt, task, fmt=None):
+    """Teks prompt ber-penggaris persentase (satuan dibaca dari citra)."""
+    if fmt is None:
+        fmt = ("Answer ONLY a JSON array of numbers between 0 and 100 with "
+               "one decimal, e.g. [[35.5,62.0]].")
+    return (
+        'Instruction: "%s". A yellow PERCENTAGE RULER (0,10,20 .. 100) is '
+        "drawn along the TOP edge (x axis, left=0 right=100) and the LEFT "
+        "edge (y axis, top=0 bottom=100) of this image, with red tick marks. "
+        "Read coordinates OFF THAT RULER: x = percent from top ruler, "
+        "y = percent from left ruler. %s No explanation, no markdown. %s"
+        % (prompt, fmt, task))
+
+
+def _gemini_call(text, img_b64, logfn, parse, tag="gemini", tokens=400,
+                 rounds=3):
+    """Rotasi model Gemini + retry (503/429/timeout sering).
+
+    parse(txt) -> UNREADABLE (coba model berikutnya) ATAU hasil apa pun
+    (langsung dikembalikan; boleh [] / set() kosong).
+    -> hasil parse, atau None kalau semua model gagal.
+    """
+    import base64 as _b64
+    import urllib.request
+    last_err = None
+    for rnd in range(rounds):
+        if rnd:
+            logfn(f"{tag} putaran ulang {rnd}/{rounds - 1} — tunggu 15s")
+            time.sleep(15)
+        for model in GEMINI_MODELS:
+            url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+                   f"{model}:generateContent?key={GEMINI_KEY}")
+            body = {
+                "contents": [{"parts": [
+                    {"text": text},
+                    {"inline_data": {"mime_type": "image/png",
+                                     "data": _b64.b64encode(img_b64).decode()}},
+                ]}],
+                "generationConfig": {"temperature": 0,
+                                     "maxOutputTokens": tokens},
+            }
+            req = urllib.request.Request(
+                url, data=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    data = json.loads(r.read())
+                # parts bisa berupa teks berpikir dulu -> gabung SEMUA teks
+                txt = " ".join(
+                    pt.get("text", "")
+                    for pt in data["candidates"][0]["content"].get("parts", [])
+                    if pt.get("text"))
+                res = parse(txt)
+                if res is not UNREADABLE:
+                    return res
+                last_err = f"tak terbaca: {txt[:180]!r}"
+                logfn(f"{tag} balas tak terbaca ({model}): {txt[:220]!r}")
+            except Exception as e:
+                last_err = f"{model}: {str(e)[:150]}"
+                logfn(f"{tag} gagal -> {last_err}")
+                time.sleep(2)
+    logfn(f"{tag} semua model gagal: {last_err}")
+    return None
+
+
+def _mark_overlay(img_b64, marks, mode):
+    """Gambar penanda bernomor di atas kandidat (untuk verifikasi).
+
+    click -> lingkaran merah + angka kuning di tiap kandidat
+    drag  -> panah merah (src -> dst) + angka di pangkal panah
+    -> bytes PNG baru.
+    """
+    import io as _io
+    from PIL import Image, ImageDraw
+    try:
+        from PIL import ImageFont
+        font = ImageFont.load_default(size=22)
+    except Exception:
+        font = None
+    im = Image.open(_io.BytesIO(img_b64)).convert("RGB")
+    d = ImageDraw.Draw(im)
+    if mode == "drag":
+        for i, (src, dst) in enumerate(marks, 1):
+            sx, sy = src
+            dx, dy = dst
+            d.line([(sx, sy), (dx, dy)], fill=(255, 0, 0), width=4)
+            d.ellipse([sx - 7, sy - 7, sx + 7, sy + 7], fill=(255, 0, 0))
+            d.ellipse([dx - 9, dy - 9, dx + 9, dy + 9],
+                      outline=(255, 0, 0), width=3)
+            d.text((sx + 10, sy - 26), str(i), fill=(255, 255, 0), font=font)
+    else:
+        for i, (px, py) in enumerate(marks, 1):
+            r = 18
+            d.ellipse([px - r, py - r, px + r, py + r],
+                      outline=(255, 0, 0), width=4)
+            d.text((px + r + 3, py - r - 4), str(i),
+                   fill=(255, 255, 0), font=font)
+    out = _io.BytesIO()
+    im.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _ask_verify(prompt, img_b64, marks, mode, logfn, expect=None):
+    """TAHAP 2 (klik): gambar penanda bernomor -> model memilih mana yang
+    cocok dengan instruksi. Jauh lebih akurat daripada minta koordinat
+    langsung (koordinat + semantik dalam 1 panggilan sering meleset).
+
+    expect = jumlah jawaban yang diminta prompt (kalau diketahui) ->
+    model dipaksa memilih tepat sebanyak itu (mencegah pilih 6 saat
+    diminta 2).
+
+    -> set() index 1-based yang BENAR (kosong = tak ada yang benar),
+       atau None kalau verifikasi gagal total (pemanggil pakai fallback).
+    """
+    marked = _mark_overlay(img_b64, marks, mode)
+    n = len(marks)
+    if mode == "drag":
+        q = ("Each red ARROW drags a solid shape to an outline. An arrow is "
+             "CORRECT only if the shape's silhouette EXACTLY matches that "
+             "outline (same piece arrangement), not just roughly similar.")
+    else:
+        q = ("Each red CIRCLE with a yellow number marks a candidate object.")
+    if expect:
+        cnt = ("The instruction requires EXACTLY %d correct answers — "
+               "return exactly %d numbers." % (expect, expect))
+    else:
+        cnt = "Return [] if none are correct."
+    text = (
+        'Instruction: "%s". %s Check EVERY marked candidate against the '
+        "instruction. Return ONLY a JSON array of the numbers of the marks "
+        "that are CORRECT, e.g. [1,3]. Omit every wrong mark. %s "
+        "No explanation, no markdown." % (prompt, q, cnt))
+
+    def parse(txt):
+        m = re.search(r"\[([0-9,\s]*)\]", txt)
+        if m is None:
+            return UNREADABLE
+        return {int(x) for x in re.findall(r"\d+", m.group(1))
+                if 1 <= int(x) <= n}
+
+    idx = _gemini_call(text, marked, logfn, parse, tag="verify", tokens=100)
+    if idx is not None:
+        logfn(f"verify: benar {sorted(idx) or '[]'} dari {n} kandidat")
+    return idx
+
+
+def _ask_detect(prompt, img_b64, mode, logfn):
+    """TAHAP 1 — deteksi lokasi objek TANPA tugas semantik.
+
+    "tentukan koordinat + pilih yang cocok" dalam satu panggilan sering
+    meleset; memecah jadi deteksi -> pilih (bernomor) jauh lebih akurat.
+
+    mode='click' -> [[x,y], ...] pusat semua objek terlihat
+    mode='drag'  -> ([shapes], [outlines]) tuple dua list pusat objek
+    -> None gagal total, [] / ([],[]) kalau memang kosong.
+    """
+    import io as _io
+    from PIL import Image
+    W, H = Image.open(_io.BytesIO(img_b64)).size
+    if mode == "drag":
+        task = (
+            "This image contains solid movable shapes (in 'Move' boxes) and "
+            "glowing outlines. Return ONLY a JSON object "
+            '{"shapes":[[x,y],...],"outlines":[[x,y],...]} giving the CENTER '
+            "of every shape and every outline.")
+        fmt = ('Answer ONLY a JSON object like '
+               '{"shapes":[[12.5,30.1],[55.0,61.2]],'
+               '"outlines":[[20.0,44.4]]} with percents having one decimal.')
+    else:
+        task = (
+            "This image contains a set of separate picture tiles/objects — "
+            "usually 6 to 9 of them. Return ONLY a JSON array with the "
+            "CENTER of EVERY single one: do not omit any, do not merge "
+            "neighboring objects, e.g. [[12.5,30.1],[55.0,61.2]].")
+        fmt = None
+    text = _pct_text(prompt, task, fmt)
+    try:
+        img = _ruler_overlay(img_b64)
+    except Exception as e:
+        logfn(f"overlay penggaris gagal: {e}")
+        img = img_b64
+
+    def parse(txt):
+        if mode == "drag":
+            m = re.search(r"\{.*\}", txt, re.S)
+            if m is None:
+                return UNREADABLE if "[]" not in txt else ([], [])
+            try:
+                obj = json.loads(m.group(0))
+                sh = _to_pixels([(float(a), float(b)) for a, b in
+                                 re.findall(PAIR, str(obj.get("shapes", [])))],
+                                W, H)
+                ol = _to_pixels([(float(a), float(b)) for a, b in
+                                 re.findall(PAIR, str(obj.get("outlines",
+                                                              [])))], W, H)
+            except Exception:
+                return UNREADABLE
+            return (sh, ol)
+        pairs_raw = re.findall(PAIR, txt)
+        if pairs_raw:
+            nums = _to_pixels([(float(a), float(b)) for a, b in pairs_raw],
+                              W, H)
+            logfn(f"deteksi {len(nums)} objek (gambar {W}x{H})")
+            return nums
+        if "[]" in txt:
+            logfn("deteksi: tak ada objek")
+            return []
+        return UNREADABLE
+
+    return _gemini_call(text, img, logfn, parse, tag=f"deteksi({mode})")
+
+
+PAIR = r"(\d{1,4}(?:\.\d+)?)\s*,\s*(\d{1,4}(?:\.\d+)?)"
+
+
+def _ask_match(prompt, img_b64, shapes, outlines, logfn):
+    """TAHAP 2 (drag): gambar penanda (merah=bentuk, biru=outline) ->
+    model memasangkan pasangan yang siluetnya sama.
+
+    -> [(src, dst), ...] koordinat piksel, [] kalau tak ada pasangan,
+       None kalau gagal total.
+    """
+    import io as _io
+    from PIL import Image, ImageDraw
+    try:
+        from PIL import ImageFont
+        font = ImageFont.load_default(size=22)
+    except Exception:
+        font = None
+    im = Image.open(_io.BytesIO(img_b64)).convert("RGB")
+    d = ImageDraw.Draw(im)
+    for i, (x, y) in enumerate(shapes, 1):
+        d.ellipse([x - 17, y - 17, x + 17, y + 17],
+                  outline=(255, 0, 0), width=4)
+        d.text((x + 20, y - 24), str(i), fill=(255, 255, 0), font=font)
+    for j, (x, y) in enumerate(outlines, 1):
+        d.rectangle([x - 17, y - 17, x + 17, y + 17],
+                    outline=(0, 128, 255), width=4)
+        d.text((x + 20, y + 6), str(j), fill=(255, 255, 0), font=font)
+    out = _io.BytesIO()
+    im.save(out, format="PNG")
+    marked = out.getvalue()
+
+    text = (
+        'Instruction: "%s". RED circles with numbers mark the solid movable '
+        "shapes; BLUE squares with numbers mark the glowing outlines. "
+        "Pair each solid shape with the outline having the EXACTLY SAME "
+        "silhouette (same piece arrangement). Return ONLY a JSON array of "
+        "pairs [[red_number,blue_number],...], e.g. [[1,2],[2,1]]. "
+        "No explanation, no markdown." % prompt)
+
+    def parse(txt):
+        m = re.search(r"\[\s*\[\s*\d+\s*,\s*\d+.*?\]", txt, re.S)
+        if m is None:
+            if re.search(r"\[\s*\]", txt):
+                return []
+            return UNREADABLE
+        prs = [(int(a), int(b)) for a, b in
+               re.findall(r"(\d+)\s*,\s*(\d+)", m.group(0))
+               if 1 <= int(a) <= len(shapes) and 1 <= int(b) <= len(outlines)]
+        return [(shapes[a - 1], outlines[b - 1]) for a, b in prs]
+
+    pairs = _gemini_call(text, marked, logfn, parse, tag="pasangan",
+                         tokens=120)
+    if pairs is not None:
+        logfn(f"pasangan bentuk->outline: {len(pairs)}")
+    return pairs
 
 
 def _ask_gemini(prompt, img_b64, mode, logfn):
@@ -282,7 +583,21 @@ def solve_challenge(page, logfn):
                 bb["y"] + py * bb["height"] / ih)
 
     if _is_drag(prompt):
-        pairs = _ask_gemini(prompt, shot, "drag", logfn)
+        # tahap 1: deteksi lokasi bentuk & outline (tanpa semantik)
+        det = _ask_detect(prompt, shot, "drag", logfn)
+        pairs = None
+        if det is None:
+            logfn("deteksi gagal -> one-shot langsung")
+            pairs = _ask_gemini(prompt, shot, "drag", logfn)
+        elif det[0] and det[1]:
+            # tahap 2: pasangkan bernomor (merah=bentuk, biru=outline)
+            pairs = _ask_match(prompt, shot, det[0], det[1], logfn)
+            if pairs is None:
+                logfn("pencocokan gagal -> one-shot langsung")
+                pairs = _ask_gemini(prompt, shot, "drag", logfn)
+        else:
+            logfn("bentuk/outline tak terdeteksi -> one-shot langsung")
+            pairs = _ask_gemini(prompt, shot, "drag", logfn)
         if not pairs:
             return False
         for src, dst in list(pairs)[:2]:
@@ -306,7 +621,33 @@ def solve_challenge(page, logfn):
                 return False
             page.wait_for_timeout(800)
     else:
-        pts = _ask_gemini(prompt, shot, "click", logfn)
+        # tahap 1: deteksi pusat SEMUA objek (tanpa semantik)
+        objs = _ask_detect(prompt, shot, "click", logfn)
+        exp = _expected_count(prompt)
+        pts = None
+        if objs is None:
+            logfn("deteksi gagal -> one-shot langsung")
+            pts = _ask_gemini(prompt, shot, "click", logfn)
+        elif not objs:
+            pts = []  # memang tak ada objek -> Skip
+        else:
+            # tahap 2: pilih bernomor mana yang cocok instruksi
+            ver = _ask_verify(prompt, shot, objs, "click", logfn,
+                              expect=exp)
+            if ver is None:
+                logfn("verifikasi gagal -> one-shot langsung")
+                pts = _ask_gemini(prompt, shot, "click", logfn)
+            else:
+                pts = [objs[i - 1] for i in sorted(ver)]
+                # jumlah tak sesuai eksplisit prompt (mis. diminta 2 tapi
+                # verify pilih 6 / 0) -> minta jawaban langsung sekali lagi
+                if exp and len(pts) != exp:
+                    logfn(f"jumlah pilihan {len(pts)} != {exp} "
+                          "-> one-shot")
+                    alt = _ask_gemini(prompt, shot, "click", logfn)
+                    if alt:
+                        pts = alt
+                logfn(f"tahap-2 memilih {len(pts)}/{len(objs)} objek")
         if pts is None:
             return False
         if not pts:
@@ -362,7 +703,7 @@ def _find_chrome():
     return None
 
 
-def solve_captcha(page, timeout=300):
+def solve_captcha(page, timeout=400):
     """Klik checkbox hCaptcha; kalau challenge gambar muncul, solve pakai
     Gemini. -> bool."""
     # tunggu iframe hCaptcha muncul
@@ -375,7 +716,7 @@ def solve_captcha(page, timeout=300):
     deadline = time.time() + timeout
     clicked = False
     challenges = 0
-    MAX_CHALLENGES = 5
+    MAX_CHALLENGES = 10
     while time.time() < deadline:
         # token sudah ada?
         val = page.evaluate(
@@ -396,7 +737,15 @@ def solve_captcha(page, timeout=300):
                     challenges += 1
                     log(f"challenge gambar tampil (percobaan "
                         f"{challenges}/{MAX_CHALLENGES})")
-                    if solve_challenge(page, log):
+                    # jangan biarkan exception diam-diam membakar ronde:
+                    # log dulu supaya bug cepat terlihat
+                    try:
+                        ok = solve_challenge(page, log)
+                    except Exception as e:
+                        log(f"solve_challenge error: "
+                            f"{type(e).__name__}: {e}")
+                        ok = False
+                    if ok:
                         clicked = False  # checkbox diklik ulang sesudah verify
                     continue
                 else:

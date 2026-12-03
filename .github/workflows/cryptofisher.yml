@@ -105,21 +105,32 @@ jobs:
                               "--with-deps", "chromium"], env=env,
                              check=False)
               try:
-                  out = subprocess.run(
-                      [sys.executable, "cryptofisher/cf_login.py"],
-                      capture_output=True, text=True, timeout=900, env=env)
-                  print(out.stdout[-3000:])
-                  if out.stderr:
-                      print(out.stderr[-1000:], file=sys.stderr)
-                  lines = [l.strip() for l in out.stdout.splitlines()
-                           if l.strip().startswith("PHPSESSID=")]
-                  new = lines[-1].split("=", 1)[1] if lines else ""
-                  if new and valid(new):
+                  # retry 2×: hCaptcha sering gagal 1x (5 ronde beruntun) ->
+                  # percobaan ulang = sesi & soal baru.
+                  new = ""
+                  for attempt in (1, 2):
+                      out = subprocess.run(
+                          [sys.executable, "cryptofisher/cf_login.py"],
+                          capture_output=True, text=True, timeout=900,
+                          env=env)
+                      print(f"--- auto-login percobaan {attempt}/2 ---")
+                      print(out.stdout[-3000:])
+                      if out.stderr:
+                          print(out.stderr[-1000:], file=sys.stderr)
+                      lines = [l.strip() for l in out.stdout.splitlines()
+                               if l.strip().startswith("PHPSESSID=")]
+                      new = lines[-1].split("=", 1)[1] if lines else ""
+                      if new and valid(new):
+                          break
+                      new = ""
+                      if attempt == 1:
+                          print("percobaan 1 gagal -> ulangi dengan sesi baru")
+                  if new:
                       cookie = new
                       print("cookie BARU terverifikasi — auto-login SUKSES")
                   else:
-                      print("auto-login gagal -> pakai cookie lama "
-                            "(bot kemungkinan gagal: sesi tidak valid)")
+                      print("auto-login gagal (2 percobaan) -> pakai cookie "
+                            "lama (bot kemungkinan gagal: sesi tidak valid)")
               except subprocess.TimeoutExpired:
                   print("auto-login timeout -> pakai cookie lama")
 
