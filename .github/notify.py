@@ -100,8 +100,8 @@ def _wd_summary(log_path):
     Format baris log per bot:
       cryptofisher : "[WD] 💸 Withdraw terkirim (USDT 0.0012 -> email)"
       scrapper     : "[WD] 💸 TRX 123.4 -> FaucetPay (email)"
-      gingerfaucet : "SUDAH MASUK KE FAUCETPAY #12"
-    -> '2x (USDT 0.0024) | 1x klaim'  ("" kalau tak ada apa-apa)
+      gingerfaucet : "SUDAH MASUK KE FAUCETPAY #12" / "PTC LUNAS: +$0.0001"
+    -> '2x (USDT 0.0024) | 6x klaim | 3x PTC ($0.0003)'  ("" kalau kosong)
     """
     try:
         with open(log_path, "rb") as f:
@@ -114,6 +114,7 @@ def _wd_summary(log_path):
     lines = chunk.splitlines()
     hits = [ln for ln in lines if "[WD]" in ln and "💸" in ln]
     gf = [ln for ln in lines if "SUDAH MASUK KE FAUCETPAY" in ln]
+    ptc = [ln for ln in lines if "PTC LUNAS" in ln]
     parts = []
     if hits:
         sums = {}
@@ -129,6 +130,15 @@ def _wd_summary(log_path):
         parts.append(f"{len(hits)}x" + (f" ({total})" if total else ""))
     if gf:
         parts.append(f"{len(gf)}x klaim")
+    if ptc:
+        usd = 0.0
+        for ln in ptc:
+            for m in re.findall(r"\+\$([\d.]+)", ln):
+                try:
+                    usd += float(m)
+                except ValueError:
+                    pass
+        parts.append(f"{len(ptc)}x PTC (${usd:.8f})")
     return " | ".join(parts)
 
 
