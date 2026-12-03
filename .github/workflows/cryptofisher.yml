@@ -205,7 +205,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          CHAIN_DISABLE: "1"
+          CHAIN_DISABLE: "0"
         run: |
           if [ "$CHAIN_DISABLE" = "1" ]; then
             echo "self-chain DINONAKTIFKAN (CHAIN_DISABLE=1) — tidak ada run berikutnya"
