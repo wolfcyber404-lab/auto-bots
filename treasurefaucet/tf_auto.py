@@ -107,8 +107,36 @@ STEALTH = r"""
 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
 window.chrome = window.chrome || {runtime: {}, loadTimes: function(){}, csi: function(){}};
 Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
-Object.defineProperty(navigator, 'platform', {get: () => 'Win32'});
+// JANGAN override navigator.platform: UA Linux + platform Win32 = mismatch
+// (sinyal bot). Biarkan apa adanya.
 """
+
+
+def _chrome_version():
+    """Versi Chrome aktual -> str, atau None."""
+    import subprocess as _sp
+    try:
+        out = _sp.check_output([_find_chrome(), "--version"],
+                               stderr=_sp.DEVNULL, text=True, timeout=30)
+        m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+        return m.group(0) if m else None
+    except Exception:
+        return None
+
+
+def _user_agent():
+    """UA yang KONSISTEN dengan browser + OS sebenarnya.
+
+    Sebelumnya UA Windows Chrome/133 dipaksa di Chromium Linux 159 ->
+    mismatch 26 versi -> Turnstile error 600010 (bot behavior detected).
+    """
+    ver = _chrome_version()
+    if ver:
+        major = ver.split(".")[0]
+        return (f"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36")
+    return ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
 
 
 def _ensure_node_env():
@@ -184,14 +212,20 @@ class Claimer:
                 # (2606:4700::6812:1092 -> 104.18.16.146, anycast Cloudflare)
                 "--host-resolver-rules="
                 "MAP brunhild.challenges.cloudflare.com 104.18.16.146",
+                # Chrome 137+ memblokir SwiftShader utk WebGL -> Three.js gagal
+                # -> chestReady=false -> dialog tak pernah terbuka.
+                "--enable-unsafe-swiftshader",
+                "--ignore-gpu-blocklist",
+                "--enable-webgl",
             ],
             ignore_default_args=["--enable-automation"],
         )
         self._ctx = self._browser.new_context(
             viewport={"width": 1366, "height": 768},
             locale="en-US",
-            timezone_id="Asia/Jakarta",
-            user_agent=UA,
+            # konsisten dgn IP runner (Azure/AS) -> jangan klaim Asia/Jakarta
+            timezone_id="UTC",
+            user_agent=_user_agent(),
         )
         self._ctx.add_init_script(STEALTH)
         self._ctx.add_cookies([{
@@ -313,6 +347,8 @@ class Claimer:
 
         t0 = time.time()
         clicked = False
+        last_err = ""
+        resets = 0
         while time.time() - t0 < TOKEN_WAIT_TOTAL and not _stop.is_set():
             try:
                 tok, err, ecode = page.evaluate(
@@ -322,12 +358,32 @@ class Claimer:
                 return ""
             if tok:
                 return tok
-            if err:
-                log(f"Turnstile error-callback (widget gagal): kode={ecode}")
-                return ""
+            if err and ecode != last_err:
+                last_err = ecode
+                log(f"Turnstile error-callback: kode={ecode} "
+                    "(auto-retry, lanjut tunggu)")
+            # 600010 = bot behavior detected -> Turnstile auto-retry tiap 8 dtk.
+            # Jangan menyerah di error pertama: reset widget secara eksplisit
+            # tiap ~20 dtk supaya challenge dijalankan ulang dari awal.
+            if err and time.time() - t0 > 20 * (resets + 1) and resets < 4:
+                resets += 1
+                try:
+                    page.evaluate("""() => {
+                        const el = document.getElementById('tf-manual');
+                        if (!el || !window.turnstile) return;
+                        window.__tf_err = 0;
+                        window.__tf_errcode = '';
+                        window.turnstile.reset(el);
+                    }""")
+                    log(f"turnstile.reset() ke-{resets}")
+                except Exception:
+                    pass
             if not clicked and time.time() - t0 > 15:
                 clicked = self._click_checkbox()
             time.sleep(1)
+        if last_err:
+            log(f"token gagal setelah {TOKEN_WAIT_TOTAL}s "
+                f"(error terakhir={last_err})")
         return ""
 
     def _open_dialog(self):
