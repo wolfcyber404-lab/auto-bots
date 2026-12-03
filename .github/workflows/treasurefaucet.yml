@@ -1,0 +1,151 @@
+# Treasurefaucet Auto — jalan 24/7 di GitHub Actions.
+# Butuh Chromium (Playwright) + Xvfb untuk solve Turnstile (auto-pass di
+# Ubuntu x86_64). Klaim roll PEPE tiap 120 detik, auto-stop 5j10m.
+
+name: Treasurefaucet
+
+on:
+  schedule:
+    - cron: '55 */5 * * *' # tiap 5 jam (UTC), digeser biar tidak tabrakan
+  workflow_dispatch:
+    inputs:
+      run_seconds:
+        description: 'Durasi bot dalam detik (0 = default)'
+        required: false
+        default: '0'
+
+concurrency:
+  group: treasurefaucet
+  cancel-in-progress: false
+
+permissions:
+  contents: write # untuk heartbeat
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Catat waktu mulai
+        run: date -u +%Y-%m-%dT%H:%M:%SZ > /tmp/run_started_at
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # GitHub menonaktifkan scheduled workflow setelah 60 hari tanpa
+      # aktivitas repo. Heartbeat tiap ~30 hari menjaganya tetap hidup.
+      - name: Heartbeat (jaga workflow tetap aktif)
+        run: |
+          LAST=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+          NOW=$(date +%s)
+          if [ $(( NOW - LAST )) -gt 2592000 ]; then
+            date -u +%Y-%m-%dT%H:%M:%SZ > .heartbeat
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .heartbeat
+            git commit -m "chore: heartbeat agar scheduled workflow tetap aktif"
+            git push
+          fi
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('**/tf_auto.py') }}
+
+      - name: Install dependensi
+        run: |
+          pip install requests playwright
+          python -c "import requests, playwright; print('dependensi OK')"
+          python -m playwright install --with-deps chromium
+          command -v Xvfb >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
+          command -v Xvfb >/dev/null && echo "Xvfb: $(command -v Xvfb)"
+
+      - name: Siapkan config (isi session dari Secret)
+        env:
+          TF_FAAS_SESSION: ${{ secrets.TF_FAAS_SESSION }}
+        run: |
+          python - <<'PY'
+          import os, pathlib
+          p = pathlib.Path("treasurefaucet/config.env")
+          lines = []
+          for line in p.read_text().splitlines():
+              if line.startswith("FAAS_SESSION="):
+                  v = os.environ.get("TF_FAAS_SESSION", "")
+                  if not v.strip():
+                      raise SystemExit("TF_FAAS_SESSION kosong — isi di Settings > Secrets")
+                  lines.append("FAAS_SESSION=" + v.strip())
+              else:
+                  lines.append(line)
+          p.write_text("\n".join(lines) + "\n")
+          print("config.env siap (session terisi dari Secret)")
+          PY
+
+      - name: Jalankan bot (auto-stop 5j10m)
+        id: bot
+        env:
+          TF_FAAS_SESSION: ${{ secrets.TF_FAAS_SESSION }}
+          RUN_SECONDS: ${{ inputs.run_seconds || '0' }}
+          # heartbeat: status berkala ke Telegram selama bot berjalan
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: Treasurefaucet
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: /tmp/run_started_at
+          HEARTBEAT_SECONDS: "300"
+          HEARTBEAT_LOG: /tmp/bot.log
+        run: |
+          set +e
+          DUR="${RUN_SECONDS:-}"
+          if [ -z "$DUR" ] || [ "$DUR" = "0" ]; then DUR=18600; fi
+          echo "durasi bot: ${DUR}s"
+          export RUN_DURATION="$DUR"
+
+          # heartbeat Telegram berkala (default tiap 300 detik / 5 menit)
+          HB_SECS="${HEARTBEAT_SECONDS:-300}"
+          HB_STOP=/tmp/hb_stop_$$
+          rm -f "$HB_STOP"
+          (
+            while true; do
+              sleep "$HB_SECS"
+              [ -f "$HB_STOP" ] && break
+              python3 "$GITHUB_WORKSPACE/.github/notify.py" --heartbeat || true
+            done
+          ) &
+          HB_PID=$!
+          echo "heartbeat Telegram tiap ${HB_SECS}s (pid $HB_PID)"
+
+          cd treasurefaucet
+          timeout --kill-after=30 "$DUR" python3 -u tf_auto.py 2>&1 | tee /tmp/bot.log
+          rc=${PIPESTATUS[0]}
+
+          touch "$HB_STOP"
+          kill "$HB_PID" 2>/dev/null
+          wait "$HB_PID" 2>/dev/null
+
+          echo "exit code: $rc"
+          # 124/137 = auto-stop tercapai lewat `timeout` -> BUKAN kegagalan
+          if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
+            echo "auto-stop tercapai — dianggap normal"
+            exit 0
+          fi
+          exit $rc
+
+      - name: Notifikasi Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: Treasurefaucet
+          JOB_STATUS: ${{ steps.bot.outcome || job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: /tmp/run_started_at
+          NOTIFY_ON_SUCCESS: "true"
+        run: python3 .github/notify.py
