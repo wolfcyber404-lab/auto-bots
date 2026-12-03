@@ -22,9 +22,11 @@ Mode heartbeat (dipakai langkah bot selama berjalan, bukan di akhir run):
 
     python3 .github/notify.py --heartbeat
 
-Mengirim pesan "masih berjalan" + durasi + baris log terakhir.
+Mengirim pesan "masih berjalan" + durasi + balance kini (live dari situs,
+lihat .github/balances.py) + baris log terakhir.
 Interval diatur lewat env HEARTBEAT_SECONDS (default 300 = 5 menit)
-oleh loop di langkah `run:` workflow.
+oleh loop di langkah `run:` workflow. Balance heartbeat bisa dimatikan
+dengan HEARTBEAT_BALANCE=0.
 """
 import datetime as _dt
 import json
@@ -161,7 +163,7 @@ def _balance_section():
         deltas = []
         for k in sorted(set(before) | set(after)):
             d = float(after.get(k) or 0) - float(before.get(k) or 0)
-            if abs(d) > 1e-12:
+            if abs(d) >= 1e-8:
                 deltas.append(f"{k} {'+' if d > 0 else ''}{d:.8f}")
         lines.append("📈 Selisih: " +
                      (", ".join(deltas) if deltas else "tidak berubah"))
@@ -173,6 +175,61 @@ def _balance_section():
     if wd:
         lines.append(f"💸 Masuk FaucetPay sesi ini: {wd}")
     return lines
+
+
+def _num(v):
+    """0.0007100037 -> '0.00071' (8 desimal, buang nol di belakang)."""
+    s = f"{float(v):.8f}".rstrip("0").rstrip(".")
+    return s or "0"
+
+
+def _live_balance_line():
+    """Baris balance LIVE untuk heartbeat (tanpa exception; "" kalau gagal).
+
+    Ambil balance sekarang langsung dari situs (modul .github/balances.py,
+    per BAL_SITE / BOT_NAME) lalu bandingkan dengan snapshot "before" sesi
+    (BALANCES_FILE) supaya kenaikan saldo kelihatan selama bot berjalan.
+    """
+    if os.environ.get("HEARTBEAT_BALANCE", "1").strip().lower() in (
+            "0", "false", "no"):
+        return ""
+    try:
+        import balances as B
+    except Exception:
+        return ""
+    try:
+        site = (os.environ.get("BAL_SITE") or "").strip().lower()
+        if not site:
+            name = (os.environ.get("BOT_NAME") or "").strip().lower()
+            site = {"cryptofisher": "cryptofisher",
+                    "gingerfaucet": "gingerfaucet",
+                    "scrapper": "scrapper"}.get(name, "cryptofisher")
+        root = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
+        bals, _ = B.fetch(site, root)
+        if not bals:
+            return ""
+        before = {}
+        try:
+            with open(os.environ.get("BALANCES_FILE", "/tmp/balances.json"),
+                      encoding="utf-8") as f:
+                before = (json.load(f).get("before") or {}).get("balances") \
+                    or {}
+        except (OSError, ValueError):
+            pass
+        parts = []
+        for k in sorted(bals):
+            v = float(bals[k] or 0)
+            d = v - float(before.get(k) or 0)
+            if v <= 0 and abs(d) <= 1e-15:
+                continue
+            piece = f"{k} {_num(v)}"
+            if before and abs(d) >= 1e-8:
+                piece += f" ({'+' if d > 0 else ''}{_num(d)})"
+            parts.append(piece)
+        return ("💰 Kini: " + " | ".join(parts)) if parts else ""
+    except Exception as e:
+        print(f"balance heartbeat dilewati: {e}")
+        return ""
 
 
 def build_message():
@@ -258,6 +315,11 @@ def build_heartbeat():
         if total.isdigit() and int(total) > 0:
             row += f" dari {_dur(int(total))}"
         lines.append(row)
+
+    # balance live (dari situs) + selisih vs awal sesi — lihat balances.py
+    bal = _live_balance_line()
+    if bal:
+        lines.append(bal)
 
     last = _last_log_line(os.environ.get("HEARTBEAT_LOG", "/tmp/bot.log"))
     if last:

@@ -156,6 +156,9 @@ jobs:
         env:
           CRYPTOFISHER_COOKIE: ${{ secrets.CRYPTOFISHER_COOKIE }}
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+          # balance live di heartbeat + baseline selisih (notify.py)
+          BAL_SITE: cryptofisher
+          BALANCES_FILE: /tmp/balances.json
           RUN_SECONDS: ${{ inputs.run_seconds || '0' }}
           # heartbeat: status berkala ke Telegram selama bot berjalan
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
