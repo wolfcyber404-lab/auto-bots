@@ -28,6 +28,45 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "")
 TOKEN = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
 RUN_ID = os.environ.get("GITHUB_RUN_ID", "")
 
+# Jeda minimum antar-run. Kalau bot gagal cepat (mis. crash di menit 1),
+# dispatch segera -> loop gagal tiap ~3 menit + spam notifikasi.
+# Tidur dulu sampai MIN_GAP tercapai sejak run dimulai.
+MIN_GAP = int(os.environ.get("MIN_GAP_SECONDS", "600") or 600)
+MAX_SLEEP = int(os.environ.get("MAX_SLEEP_SECONDS", "1200") or 1200)
+STARTED_AT_FILE = os.environ.get("RUN_STARTED_AT", "/tmp/run_started_at")
+
+
+def elapsed_since_start():
+    """Detik sejak run dimulai, atau None kalau tidak bisa dibaca."""
+    import datetime as _dt
+
+    def parse(raw):
+        raw = raw.strip()
+        for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S%z"):
+            try:
+                dt = _dt.datetime.strptime(raw, fmt)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=_dt.timezone.utc)
+                return (_dt.datetime.now(_dt.timezone.utc)
+                        - dt).total_seconds()
+            except ValueError:
+                continue
+        return None
+
+    # a) file langkah awal (auto-bots menulis /tmp/run_started_at)
+    try:
+        el = parse(open(STARTED_AT_FILE, encoding="utf-8").read())
+        if el is not None:
+            return el
+    except Exception:
+        pass
+    # b) fallback: created_at run ini dari API
+    if REPO and TOKEN and RUN_ID:
+        st, data = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}")
+        if st == 200 and data.get("created_at"):
+            return parse(data["created_at"])
+    return None
+
 
 def api(method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
@@ -84,7 +123,17 @@ def main():
             return 0
         print(f"run {r['id']} ({r['status']}) adalah run uji -> tetap dispatch")
 
-    # 2) dispatch diri sendiri
+    # 2) jaga jarak minimum antar-run (anti loop gagal cepat)
+    el = elapsed_since_start()
+    if el is not None and el < MIN_GAP:
+        nap = min(MIN_GAP - el, MAX_SLEEP)
+        if nap > 0:
+            print(f"run baru {el:.0f}s lalu (< {MIN_GAP}s) -> tidur {nap:.0f}s"
+                  " dulu sebelum dispatch")
+            import time as _time
+            _time.sleep(nap)
+
+    # 3) dispatch diri sendiri
     st, resp = api("POST", f"/repos/{REPO}/actions/workflows/{wf_file}/dispatches",
                    {"ref": os.environ.get("GITHUB_REF_NAME", "main")})
     if st in (204, 201):
