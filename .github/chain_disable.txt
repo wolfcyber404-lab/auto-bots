@@ -1,0 +1,10 @@
+# Daftar workflow yang rantainya DIMATIKAN.
+#
+# Berlaku untuk:
+#   1. self-chain  — workflow ini tidak menjadwalkan run berikutnya sendiri
+#   2. chain_guard — bot LAIN tidak akan menyalakannya kembali
+#
+# Satu nama file per baris; '#' = komentar. Contoh:
+# cryptofisher.yml
+#
+# Saat ini: tidak ada yang dimatikan (semua bot jalan 24/7).
