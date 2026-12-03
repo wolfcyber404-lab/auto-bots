@@ -144,9 +144,17 @@ jobs:
 
       # Pengganti cron: run event=schedule tidak pernah tercipta di repo ini.
       # Run berdurasi penuh menjadwalkan run berikutnya sendiri (self-chain).
+      # CHAIN_DISABLE=1 -> rantai dihentikan (mis. cookie expired, menunggu
+      # auto-login). Ubah ke "0" untuk menyalakan rantai 24/7 lagi.
       - name: Jadwalkan run berikutnya (self-chain)
         if: always() && (inputs.run_seconds == '' || inputs.run_seconds == '0')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/schedule_next.py .github/workflows/cryptofisher.yml
+          CHAIN_DISABLE: "1"
+        run: |
+          if [ "$CHAIN_DISABLE" = "1" ]; then
+            echo "self-chain DINONAKTIFKAN (CHAIN_DISABLE=1) — tidak ada run berikutnya"
+            exit 0
+          fi
+          python3 .github/schedule_next.py .github/workflows/cryptofisher.yml
