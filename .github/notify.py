@@ -87,6 +87,75 @@ def _resolve_start_time():
     return _iso_to_dt(raw)
 
 
+def _fmt_bals(bals):
+    """{'USDT': 0.1, 'BTC': 0.0} -> 'USDT 0.10000000 | BTC 0.00000000'."""
+    parts = [f"{k} {float(v):.8f}"
+             for k, v in sorted(bals.items()) if float(v or 0) > 0]
+    return " | ".join(parts) if parts else "saldo 0"
+
+
+def _wd_summary(log_path):
+    """Ringkas event WD sukses di log bot: '2x (USDT 0.00246912)'.
+
+    Baris sukses mengandung '💸' (lihat maybe_withdraw di bot); baris
+    error [WD] tanpa 💸 tidak dihitung.
+    """
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 262144))
+            chunk = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    hits = [ln for ln in chunk.splitlines()
+            if "[WD]" in ln and "💸" in ln]
+    if not hits:
+        return ""
+    sums = {}
+    for ln in hits:
+        for coin, amt in re.findall(r"\((\w+)\s+([\d.]+)\s*->", ln):
+            try:
+                sums[coin] = sums.get(coin, 0.0) + float(amt)
+            except ValueError:
+                pass
+    total = ", ".join(f"{c} {a:.8f}" for c, a in sorted(sums.items()))
+    return f"{len(hits)}x" + (f" ({total})" if total else "")
+
+
+def _balance_section():
+    """Bagian balance untuk pesan akhir sesi (butuh /tmp/balances.json)."""
+    path = os.environ.get("BALANCES_FILE", "/tmp/balances.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    lines = []
+    before = (data.get("before") or {}).get("balances") or {}
+    after = (data.get("after") or {}).get("balances") or {}
+    if before:
+        lines.append(f"💰 SEBELUM sesi: {_fmt_bals(before)}")
+    if after:
+        lines.append(f"💰 SESUDAH sesi: {_fmt_bals(after)}")
+    if before and after:
+        deltas = []
+        for k in sorted(set(before) | set(after)):
+            d = float(after.get(k) or 0) - float(before.get(k) or 0)
+            if abs(d) > 1e-12:
+                deltas.append(f"{k} {'+' if d > 0 else ''}{d:.8f}")
+        lines.append("📈 Selisih: " +
+                     (", ".join(deltas) if deltas else "tidak berubah"))
+    fp = (data.get("faucetpay") or "").strip() or \
+        os.environ.get("FAUCETPAY_EMAIL", "").strip()
+    if fp:
+        lines.append(f"🏦 FaucetPay (tujuan WD): {fp}")
+    wd = _wd_summary(os.environ.get("HEARTBEAT_LOG", "/tmp/bot.log"))
+    if wd:
+        lines.append(f"💸 WD sesi ini: {wd} masuk ke FaucetPay")
+    return lines
+
+
 def build_message():
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -113,6 +182,8 @@ def build_message():
     if started:
         lines.append(f"Durasi: {_dur((now - started).total_seconds())}")
         lines.append(f"Selesai: {_clock(now)}")
+    # balance semua coin sebelum/sesudah sesi + tujuan FaucetPay
+    lines.extend(_balance_section())
     if run_url:
         lines.append(run_url)
     if status == "failure":
