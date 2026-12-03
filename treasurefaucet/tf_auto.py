@@ -235,23 +235,80 @@ class Claimer:
         }""") or ""
 
     def _click_checkbox(self):
-        """Klik checkbox widget berdasarkan bbox .cf-turnstile."""
+        """Klik checkbox widget — pilih widget yang benar-benar terlihat."""
         try:
-            tw = self._page.query_selector(".cf-turnstile")
-            if not tw:
-                return False
-            bb = tw.bounding_box()
-            if not bb:
-                return False
-            x, y = bb["x"] + 22, bb["y"] + 33
-            self._page.mouse.move(x - 100, y - 50, steps=12)
-            time.sleep(0.3)
-            self._page.mouse.click(x, y)
-            log("klik checkbox Turnstile")
-            return True
+            for sel in ("#tf-manual", ".cf-turnstile"):
+                for tw in self._page.query_selector_all(sel):
+                    try:
+                        bb = tw.bounding_box()
+                    except Exception:
+                        continue
+                    if not bb or bb["width"] < 50 or bb["height"] < 30:
+                        continue  # widget tersembunyi (di dalam dialog tertutup)
+                    x, y = bb["x"] + 30, bb["y"] + bb["height"] / 2
+                    self._page.mouse.move(x - 110, y - 55, steps=14)
+                    time.sleep(0.3)
+                    self._page.mouse.click(x, y)
+                    log(f"klik checkbox Turnstile ({sel} @ {int(x)},{int(y)})")
+                    return True
+            return False
         except Exception as e:
             log(f"klik checkbox gagal: {str(e)[:100]}")
             return False
+
+    def _token_manual(self):
+        """Jalur utama: render Turnstile langsung di halaman (tanpa dialog).
+
+        Dialog captcha hanya terbuka kalau vault 3D (Three.js) sudah siap
+        (chestReady) — di CI sering gagal/lama. Game 3D murni di sisi klien;
+        server hanya memvalidasi captcha_token, jadi render widget sendiri
+        dengan sitekey yang sama di origin yang sama sah.
+        """
+        page = self._page
+        try:
+            page.wait_for_function("() => !!window.turnstile", timeout=20000)
+        except Exception:
+            log("window.turnstile tidak muncul")
+            return ""
+        try:
+            page.evaluate("""() => {
+                window.__tf_token = '';
+                window.__tf_err = 0;
+                if (document.getElementById('tf-manual')) return;
+                const d = document.createElement('div');
+                d.id = 'tf-manual';
+                d.className = 'cf-turnstile';
+                d.style.cssText = 'position:fixed;left:8px;bottom:8px;' +
+                    'z-index:2147483647;background:#fff;padding:6px;' +
+                    'border:1px solid #ccc;border-radius:6px;';
+                document.body.appendChild(d);
+                window.turnstile.render(d, {
+                    sitekey: '0x4AAAAAAGNvFtj1Ab-cJ4sc',
+                    callback: t => { window.__tf_token = t; },
+                    'error-callback': () => { window.__tf_err = 1; },
+                });
+            }""")
+        except Exception as e:
+            log(f"render Turnstile manual gagal: {str(e)[:120]}")
+            return ""
+
+        t0 = time.time()
+        clicked = False
+        while time.time() - t0 < TOKEN_WAIT_TOTAL and not _stop.is_set():
+            try:
+                tok, err = page.evaluate(
+                    "() => [window.__tf_token || '', window.__tf_err || 0]")
+            except Exception:
+                return ""
+            if tok:
+                return tok
+            if err:
+                log("Turnstile error-callback (widget gagal)")
+                return ""
+            if not clicked and time.time() - t0 > 15:
+                clicked = self._click_checkbox()
+            time.sleep(1)
+        return ""
 
     def _open_dialog(self):
         """Buka dialog captcha (tombol PLAY GAME). True kalau dialog terbuka."""
@@ -283,7 +340,13 @@ class Claimer:
 
     def _get_token(self):
         """Dapatkan token Turnstile segar. -> str ('' = gagal)."""
+        # jalur utama: render langsung (tanpa butuh vault 3D / dialog)
+        tok = self._token_manual()
+        if tok:
+            return tok
+
         page = self._page
+        log("jalur manual gagal -> coba dialog resmi")
         t0 = time.time()
         clicked = False
         # fase 1: tunggu auto-pass tanpa klik
@@ -327,9 +390,9 @@ class Claimer:
             log(f"goto error: {str(e)[:140]}")
             return "error"
 
+        # dialog opsional — jalur render langsung tidak membutuhkannya
         if not self._open_dialog():
-            log("dialog captcha tidak terbuka")
-            return "notoken"
+            log("dialog captcha tidak terbuka (lanjut jalur render langsung)")
 
         token = self._get_token()
         if not token:
