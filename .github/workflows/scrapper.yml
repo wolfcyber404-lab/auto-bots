@@ -20,6 +20,7 @@ concurrency:
 
 permissions:
   contents: write # untuk heartbeat
+  actions: write # self-chain (cron repo mati)
 
 jobs:
   run:
@@ -134,3 +135,12 @@ jobs:
           RUN_STARTED_AT: /tmp/run_started_at
           NOTIFY_ON_SUCCESS: "true"
         run: python3 .github/notify.py
+
+      # Pengganti cron: run event=schedule tidak pernah tercipta di repo ini.
+      # Run berdurasi penuh menjadwalkan run berikutnya sendiri (self-chain).
+      - name: Jadwalkan run berikutnya (self-chain)
+        if: always() && (inputs.run_seconds == '' || inputs.run_seconds == '0')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/schedule_next.py .github/workflows/scrapper.yml

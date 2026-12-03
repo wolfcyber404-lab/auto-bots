@@ -20,6 +20,7 @@ concurrency:
 
 permissions:
   contents: write # untuk heartbeat
+  actions: write # untuk self-chain (dispatch run berikutnya; cron repo mati)
 
 jobs:
   run:
@@ -149,3 +150,14 @@ jobs:
           RUN_STARTED_AT: /tmp/run_started_at
           NOTIFY_ON_SUCCESS: "true"
         run: python3 .github/notify.py
+
+      # Pengganti cron: repo ini tidak pernah menimbulkan run event=schedule
+      # (cron * * * * * selama 24 menit = 0 run, masalah di sisi GitHub).
+      # Jadi tiap run berdurasi penuh menjadwalkan run berikutnya sendiri.
+      # Run uji (run_seconds != 0) TIDAK di-chain agar tidak memicu run 5 jam.
+      - name: Jadwalkan run berikutnya (self-chain)
+        if: always() && (inputs.run_seconds == '' || inputs.run_seconds == '0')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/schedule_next.py .github/workflows/treasurefaucet.yml
