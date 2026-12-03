@@ -1,0 +1,11 @@
+# Target uji self-chain: echo saja, tidak ada langkah chain (tidak loop).
+name: Test Chain Target
+
+on:
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "target uji chain dijalankan pada $(date -u +%Y-%m-%dT%H:%M:%SZ)"

@@ -1,0 +1,21 @@
+# Uji: apakah GITHUB_TOKEN (github.token) + permissions actions: write
+# bisa menjalankan workflow_dispatch? Ini inti self-chain.
+# HAPUS setelah verifikasi.
+name: Test Chain
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  dispatch-target:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch target pakai GITHUB_TOKEN
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/schedule_next.py .github/workflows/test-chain-target.yml
