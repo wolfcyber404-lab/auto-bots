@@ -20,6 +20,8 @@ import sys
 import time
 
 BASE = "https://cryptofisher.online"
+UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
 EMAIL = os.environ.get("CF_EMAIL", "").strip()
 PASSWORD = os.environ.get("CF_PASSWORD", "").strip()
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -453,8 +455,7 @@ def main():
             viewport={"width": 1366, "height": 768},
             locale="en-US",
             timezone_id="UTC",
-            user_agent=("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"),
+            user_agent=UA,
         )
         ctx.add_init_script(
             "Object.defineProperty(navigator,'webdriver',{get:()=>undefined});"
@@ -498,7 +499,7 @@ def main():
                 headers={"X-Requested-With": "XMLHttpRequest",
                          "Referer": BASE + "/",
                          "Cookie": f"PHPSESSID={phpsess}",
-                         "User-Agent": page.user_agent})
+                         "User-Agent": UA})
             try:
                 body = urllib.request.urlopen(req, timeout=30).read().decode()
                 ok = json.loads(body).get("success", False)
