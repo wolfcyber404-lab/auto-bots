@@ -47,6 +47,18 @@ except ImportError:
     sys.exit("[!] Modul 'requests' belum ada. Jalankan:  pip install requests")
 
 BASE = "https://cryptofisher.online"
+
+
+def _mark_banned(reason):
+    """Tulis /tmp/banned.txt -> langkah 'Cek banned & hapus bot' di
+    workflow menjalankan .github/ban_off.py: notifikasi Telegram +
+    penghapusan bot dari GitHub (workflow + folder + rantai). Sekali tulis."""
+    try:
+        if not os.path.exists("/tmp/banned.txt"):
+            with open("/tmp/banned.txt", "w", encoding="utf-8") as f:
+                f.write("cryptofisher.yml|" + str(reason)[:200])
+    except OSError:
+        pass
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_FILE = os.path.join(HERE, "cf_pro_config.json")
 LOG_FILE = os.path.join(HERE, "cryptofisher_pro.log")
@@ -365,10 +377,15 @@ class Pro:
     def j(r):
         if r is None:
             return {}
+        txt = (getattr(r, "text", "") or "")
+        low = txt.lower()
+        if "banned" in low or "suspended" in low:
+            _mark_banned(f"respons server: {txt[:150]}")
+            log("[!]", "AKUN BANNED terdeteksi di respons server", "R")
         try:
             return r.json()
         except Exception:
-            return {"_raw": (r.text or "")[:300]}
+            return {"_raw": txt[:300]}
 
     def ajax(self, action, data=None):
         d = dict(data or {})

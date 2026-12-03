@@ -131,6 +131,11 @@ jobs:
           HEARTBEAT_LOG: /tmp/bot.log
         run: |
           set +e
+          # akun sudah ditandai banned -> jangan jalankan bot (ban_off.py)
+          if [ -f /tmp/banned.txt ]; then
+            echo "akun banned — bot dilewati: $(cat /tmp/banned.txt)"
+            exit 0
+          fi
           DUR="${RUN_SECONDS:-}"
           if [ -z "$DUR" ] || [ "$DUR" = "0" ]; then DUR=18600; fi
           echo "durasi bot: ${DUR}s"
@@ -177,6 +182,21 @@ jobs:
           GINGER_FAAS_SESSION: ${{ secrets.GINGER_FAAS_SESSION }}
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
         run: python3 .github/balances.py after
+
+      # Akun kena BANNED -> notifikasi Telegram + hapus bot dari GitHub
+      # (chain_disable + hapus workflow & folder) — lihat .github/ban_off.py
+      - name: Cek banned & hapus bot
+        if: always()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -f /tmp/banned.txt ]; then
+            python3 .github/ban_off.py "$(cat /tmp/banned.txt)"
+          else
+            echo "tidak ada tanda banned — bot tetap berjalan"
+          fi
 
       # Berjalan walau langkah sebelumnya gagal/dibatalkan.
       - name: Notifikasi Telegram

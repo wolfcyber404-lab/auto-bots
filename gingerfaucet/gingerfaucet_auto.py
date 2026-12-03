@@ -53,6 +53,17 @@ def load_config():
 CFG = load_config()
 
 BASE = "https://gingerfaucet.site"
+
+
+def _mark_banned(reason):
+    """Tulis /tmp/banned.txt -> .github/ban_off.py menghapus bot ini dari
+    GitHub (notifikasi + workflow & folder dihapus + rantai dihentikan)."""
+    try:
+        if not os.path.exists("/tmp/banned.txt"):
+            with open("/tmp/banned.txt", "w", encoding="utf-8") as f:
+                f.write("gingerfaucet.yml|" + str(reason)[:200])
+    except OSError:
+        pass
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
 
@@ -99,6 +110,10 @@ def make_session():
 
 def http_json(s, method, path, **kw):
     r = s.request(method, BASE + path, timeout=30, **kw)
+    low = (r.text or "").lower()
+    if "banned" in low or "suspended" in low:
+        _mark_banned(f"{path}: banned/suspended")
+        log(f"AKUN BANNED terdeteksi di {path}")
     try:
         return r.status_code, r.json()
     except ValueError:

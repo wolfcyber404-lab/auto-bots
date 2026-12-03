@@ -89,6 +89,17 @@ SITES = [
 UA = ("Mozilla/5.0 (Linux; Android 13; SM-A536B) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
 
+
+def _mark_banned(reason):
+    """Tulis /tmp/banned.txt -> .github/ban_off.py menghapus bot ini dari
+    GitHub (notifikasi + workflow & folder dihapus + rantai dihentikan)."""
+    try:
+        if not os.path.exists("/tmp/banned.txt"):
+            with open("/tmp/banned.txt", "w", encoding="utf-8") as f:
+                f.write("scrapper.yml|" + str(reason)[:200])
+    except OSError:
+        pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_FILE = os.path.join(HERE, "scrapper_config.json")
 LOG_FILE = os.path.join(HERE, "scrapper_auto.log")
@@ -492,6 +503,7 @@ class Site:
             self.alive = False
             self.log("[!]", f"{self.label} AKUN BANNED: "
                             f"{res.get('banReason')}", "R")
+            _mark_banned(f"{self.label} banned: {res.get('banReason')}")
         return True
 
     def _apply(self, res):

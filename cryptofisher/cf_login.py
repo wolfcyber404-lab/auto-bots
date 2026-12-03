@@ -20,6 +20,17 @@ import sys
 import time
 
 BASE = "https://cryptofisher.online"
+
+
+def _mark_banned(reason):
+    """Tulis /tmp/banned.txt -> .github/ban_off.py menghapus bot ini dari
+    GitHub (notifikasi + workflow & folder dihapus + rantai dihentikan)."""
+    try:
+        if not os.path.exists("/tmp/banned.txt"):
+            with open("/tmp/banned.txt", "w", encoding="utf-8") as f:
+                f.write("cryptofisher.yml|" + str(reason)[:200])
+    except OSError:
+        pass
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
 EMAIL = os.environ.get("CF_EMAIL", "").strip()
@@ -831,6 +842,17 @@ def main():
             except Exception:
                 pass
             time.sleep(2)
+
+            # akun kena banned? halaman login menampilkan pesan error akun
+            try:
+                vis = page.locator("body").inner_text(timeout=5000).lower()
+            except Exception:
+                vis = ""
+            if "banned" in vis or "suspended" in vis:
+                _mark_banned("halaman login menampilkan banned/suspended")
+                log("AKUN BANNED — terdeteksi di halaman login")
+                browser.close()
+                return 1
 
             # baca pesan error kalau ada (alert -> dialog)
             cookies = ctx.cookies(BASE)

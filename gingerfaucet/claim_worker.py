@@ -15,6 +15,18 @@ import time
 
 import requests
 
+
+def _mark_banned(reason):
+    """Tulis /tmp/banned.txt -> .github/ban_off.py menghapus bot ini dari
+    GitHub (notifikasi + workflow & folder dihapus + rantai dihentikan)."""
+    try:
+        if not os.path.exists("/tmp/banned.txt"):
+            with open("/tmp/banned.txt", "w", encoding="utf-8") as f:
+                f.write("gingerfaucet.yml|" + str(reason)[:200])
+    except OSError:
+        pass
+
+
 # --------------------------------------------------------------------------
 # Environment
 # --------------------------------------------------------------------------
@@ -866,6 +878,10 @@ class Claimer:
             txt = resp.text()
             log(f"Claim HTTP {resp.status}: {txt[:250]}")
             low = txt.lower()
+            if "banned" in low or "suspended" in low:
+                _mark_banned(f"claim: {txt[:150]}")
+                log("AKUN BANNED terdeteksi di respons claim")
+                return "banned"
             # 429 dari SITUS (bukan Gemini): kuota klaim harian ~50/hari
             # (bukti 2 Des: ~47-50 klaim sukses lalu 429 terus sampai hari
             # berganti; XP klaim juga mentok 200/200). Jangan dihitung
