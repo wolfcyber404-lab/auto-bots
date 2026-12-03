@@ -56,13 +56,17 @@ def main():
     if len(sys.argv) < 2:
         print("pakai: schedule_next.py <path workflow yml>")
         return 1
-    wf_path = sys.argv[1]
+    # API GitHub hanya menerima NAMA FILE (mis. bot.yml), bukan path penuh
+    wf_file = os.path.basename(sys.argv[1].strip())
     if not (REPO and TOKEN):
         print("GITHUB_REPOSITORY / token kosong — lewati")
         return 1
 
-    # 1) ada run lain yang masih hidup untuk workflow ini? -> jangan dispatch
-    st, data = api("GET", f"/repos/{REPO}/actions/workflows/{wf_path}/runs"
+    # 1) ada run lain yang masih hidup untuk workflow ini?
+    #    Lewati hanya bila run itu sendiri akan meng-chain (run_seconds kosong
+    #    atau '0'). Run uji (run_seconds != 0) TIDAK meng-chain, jadi ia tidak
+    #    boleh menghalangi dispatch — kalau dihalangi, rantai 24/7 putus.
+    st, data = api("GET", f"/repos/{REPO}/actions/workflows/{wf_file}/runs"
                           f"?per_page=10")
     if st != 200:
         print(f"gagal daftar run: {st} {data}")
@@ -70,16 +74,21 @@ def main():
     for r in data.get("workflow_runs", []):
         if str(r.get("id")) == str(RUN_ID):
             continue
-        if r.get("status") in ("queued", "in_progress", "pending",
-                               "waiting", "requested"):
-            print(f"skip: run {r['id']} masih {r['status']} -> tidak dispatch")
+        if r.get("status") not in ("queued", "in_progress", "pending",
+                                   "waiting", "requested"):
+            continue
+        rs = str((r.get("inputs") or {}).get("run_seconds", "") or "")
+        if rs in ("", "0"):
+            print(f"skip: run {r['id']} ({r['status']}, run_seconds={rs!r})"
+                  " -> tidak dispatch")
             return 0
+        print(f"run {r['id']} ({r['status']}) adalah run uji -> tetap dispatch")
 
     # 2) dispatch diri sendiri
-    st, resp = api("POST", f"/repos/{REPO}/actions/workflows/{wf_path}/dispatches",
+    st, resp = api("POST", f"/repos/{REPO}/actions/workflows/{wf_file}/dispatches",
                    {"ref": os.environ.get("GITHUB_REF_NAME", "main")})
     if st in (204, 201):
-        print(f"OK: run berikutnya {wf_path} dijadwalkan (HTTP {st})")
+        print(f"OK: run berikutnya {wf_file} dijadwalkan (HTTP {st})")
         return 0
     print(f"dispatch gagal: HTTP {st} {resp}")
     return 1
