@@ -59,22 +59,76 @@ jobs:
         run: pip install requests
 
       # Cookie & email tidak pernah ada di kode — diisi dari GitHub Secrets.
-      - name: Siapkan config (isi cookie & email dari Secret)
+      # Kalau cookie kedaluwarsa -> auto-login (cf_login.py + hCaptcha/Gemini)
+      # untuk dapat PHPSESSID segar, tanpa campur tangan manual.
+      - name: Siapkan config (auto-login bila cookie kedaluwarsa)
         env:
           CRYPTOFISHER_COOKIE: ${{ secrets.CRYPTOFISHER_COOKIE }}
+          CF_EMAIL: ${{ secrets.CF_EMAIL }}
+          CF_PASSWORD: ${{ secrets.CF_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GINGER_GEMINI_API_KEY }}
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
         run: |
           python - <<'PY'
-          import json, os
-          p = "cryptofisher/cf_pro_config.json"
-          c = json.load(open(p))
-          c["cookie"] = os.environ.get("CRYPTOFISHER_COOKIE", "")
+          import json, os, subprocess, sys
+          import requests
+
+          P = "cryptofisher/cf_pro_config.json"
+          BASE = "https://cryptofisher.online"
+          c = json.load(open(P))
+          cookie = (os.environ.get("CRYPTOFISHER_COOKIE") or "").strip()
           if os.environ.get("FAUCETPAY_EMAIL"):
               c["wd_email"] = os.environ["FAUCETPAY_EMAIL"]
-          if not c["cookie"].strip():
-              raise SystemExit("CRYPTOFISHER_COOKIE kosong — isi di Settings > Secrets")
-          json.dump(c, open(p, "w"), indent=2, ensure_ascii=False)
-          print("config siap (cookie & email terisi dari Secret)")
+
+          def valid(ck):
+              if not ck:
+                  return False
+              hdr = {"X-Requested-With": "XMLHttpRequest",
+                     "Referer": BASE + "/",
+                     "User-Agent": c.get("user_agent", "Mozilla/5.0")}
+              hdr["Cookie"] = ck if "=" in ck else f"PHPSESSID={ck}"
+              try:
+                  r = requests.get(BASE + "/ajax.php?action=get_state",
+                                   headers=hdr, timeout=30)
+                  return r.json().get("success") is True
+              except Exception:
+                  return False
+
+          if valid(cookie):
+              print("cookie lama masih VALID — auto-login tidak perlu")
+          else:
+              print("cookie kedaluwarsa -> jalankan auto-login (cf_login.py)")
+              env = dict(os.environ)
+              subprocess.run([sys.executable, "-m", "pip", "install", "-q",
+                              "playwright", "pillow"], env=env, check=False)
+              subprocess.run([sys.executable, "-m", "playwright", "install",
+                              "--with-deps", "chromium"], env=env,
+                             check=False)
+              try:
+                  out = subprocess.run(
+                      [sys.executable, "cryptofisher/cf_login.py"],
+                      capture_output=True, text=True, timeout=900, env=env)
+                  print(out.stdout[-3000:])
+                  if out.stderr:
+                      print(out.stderr[-1000:], file=sys.stderr)
+                  lines = [l.strip() for l in out.stdout.splitlines()
+                           if l.strip().startswith("PHPSESSID=")]
+                  new = lines[-1].split("=", 1)[1] if lines else ""
+                  if new and valid(new):
+                      cookie = new
+                      print("cookie BARU terverifikasi — auto-login SUKSES")
+                  else:
+                      print("auto-login gagal -> pakai cookie lama "
+                            "(bot kemungkinan gagal: sesi tidak valid)")
+              except subprocess.TimeoutExpired:
+                  print("auto-login timeout -> pakai cookie lama")
+
+          if not cookie.strip():
+              raise SystemExit("cookie kosong — isi Secret CRYPTOFISHER_COOKIE "
+                               "atau perbaiki auto-login")
+          c["cookie"] = cookie
+          json.dump(c, open(P, "w"), indent=2, ensure_ascii=False)
+          print("config siap")
           PY
 
       - name: Jalankan bot (auto-stop 5j25m)
