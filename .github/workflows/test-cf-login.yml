@@ -1,0 +1,82 @@
+# Uji auto-login CryptoFisher (cf_login.py + hCaptcha) TANPA bot penuh.
+# Chrome/Playwright jalan di SERVER GitHub Actions — HP tidak dipakai sama
+# sekali. Dijalankan manual (workflow_dispatch); automation
+# "Uji ulang cf_login (GitHub)" memakai workflow ini untuk memvalidasi
+# solver begitu kuota Gemini pulih.
+name: Test CF Login
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Playwright + Chromium
+        run: |
+          pip install -q playwright pillow
+          python -m playwright install --with-deps chromium
+
+      - name: Jalankan auto-login (cf_login.py)
+        id: login
+        env:
+          CF_EMAIL: ${{ secrets.CF_EMAIL }}
+          CF_PASSWORD: ${{ secrets.CF_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GINGER_GEMINI_API_KEY }}
+        run: |
+          set +e
+          timeout 900 python3 -u cryptofisher/cf_login.py 2>&1 | tee /tmp/cf_login.log
+          if grep -q "LOGIN OK" /tmp/cf_login.log; then
+            echo "result=PASS" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=FAIL" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Notifikasi hasil ke Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RESULT: ${{ steps.login.outputs.result }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".github")
+          import notify
+
+          res = os.environ.get("RESULT") or "FAIL"
+          emoji = "✅" if res == "PASS" else "❌"
+          lines = [f"{emoji} CryptoFisher auto-login — {res}",
+                   "Diujikan di GitHub Actions (bukan di HP)"]
+          try:
+              with open("/tmp/cf_login.log", encoding="utf-8",
+                        errors="replace") as f:
+                  tail = [l.rstrip() for l in f.readlines()[-8:]]
+              # jangan bocorkan cookie penuh ke log/notifikasi
+              tail = [l if not l.strip().startswith("PHPSESSID=")
+                      else "PHPSESSID=…(disensor)"
+                      for l in tail]
+              if tail:
+                  lines.append("── log akhir ──")
+                  lines.extend(tail)
+          except OSError:
+              pass
+          try:
+              notify.send("\n".join(lines),
+                          os.environ["TELEGRAM_BOT_TOKEN"],
+                          os.environ["TELEGRAM_CHAT_ID"])
+              print("notifikasi terkirim")
+          except Exception as e:
+              print(f"notifikasi gagal: {e}")
+          PY

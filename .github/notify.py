@@ -95,10 +95,13 @@ def _fmt_bals(bals):
 
 
 def _wd_summary(log_path):
-    """Ringkas event WD sukses di log bot: '2x (USDT 0.00246912)'.
+    """Ringkas dana yang masuk FaucetPay selama sesi.
 
-    Baris sukses mengandung '💸' (lihat maybe_withdraw di bot); baris
-    error [WD] tanpa 💸 tidak dihitung.
+    Format baris log per bot:
+      cryptofisher : "[WD] 💸 Withdraw terkirim (USDT 0.0012 -> email)"
+      scrapper     : "[WD] 💸 TRX 123.4 -> FaucetPay (email)"
+      gingerfaucet : "SUDAH MASUK KE FAUCETPAY #12"
+    -> '2x (USDT 0.0024) | 1x klaim'  ("" kalau tak ada apa-apa)
     """
     try:
         with open(log_path, "rb") as f:
@@ -108,19 +111,25 @@ def _wd_summary(log_path):
             chunk = f.read().decode("utf-8", "replace")
     except OSError:
         return ""
-    hits = [ln for ln in chunk.splitlines()
-            if "[WD]" in ln and "💸" in ln]
-    if not hits:
-        return ""
-    sums = {}
-    for ln in hits:
-        for coin, amt in re.findall(r"\((\w+)\s+([\d.]+)\s*->", ln):
-            try:
-                sums[coin] = sums.get(coin, 0.0) + float(amt)
-            except ValueError:
-                pass
-    total = ", ".join(f"{c} {a:.8f}" for c, a in sorted(sums.items()))
-    return f"{len(hits)}x" + (f" ({total})" if total else "")
+    lines = chunk.splitlines()
+    hits = [ln for ln in lines if "[WD]" in ln and "💸" in ln]
+    gf = [ln for ln in lines if "SUDAH MASUK KE FAUCETPAY" in ln]
+    parts = []
+    if hits:
+        sums = {}
+        for ln in hits:
+            # cocokkan gaya "(USDT 0.1 ->" maupun "TRX 1.2 -> FaucetPay"
+            for coin, amt in re.findall(
+                    r"([A-Z][A-Z0-9]{1,9})\s+([\d.]+)\s*->", ln):
+                try:
+                    sums[coin] = sums.get(coin, 0.0) + float(amt)
+                except ValueError:
+                    pass
+        total = ", ".join(f"{c} {a:.8f}" for c, a in sorted(sums.items()))
+        parts.append(f"{len(hits)}x" + (f" ({total})" if total else ""))
+    if gf:
+        parts.append(f"{len(gf)}x klaim")
+    return " | ".join(parts)
 
 
 def _balance_section():
@@ -152,7 +161,7 @@ def _balance_section():
         lines.append(f"🏦 FaucetPay (tujuan WD): {fp}")
     wd = _wd_summary(os.environ.get("HEARTBEAT_LOG", "/tmp/bot.log"))
     if wd:
-        lines.append(f"💸 WD sesi ini: {wd} masuk ke FaucetPay")
+        lines.append(f"💸 Masuk FaucetPay sesi ini: {wd}")
     return lines
 
 

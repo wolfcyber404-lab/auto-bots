@@ -100,6 +100,18 @@ jobs:
           print("config.env siap (session & Gemini key terisi dari Secret)")
           PY
 
+      # Snapshot balance semua coin sebelum sesi -> dibandingkan di
+      # notifikasi Telegram (lihat .github/balances.py).
+      - name: Balance sebelum sesi
+        if: always()
+        continue-on-error: true
+        env:
+          BAL_SITE: gingerfaucet
+          BALANCES_FILE: /tmp/gf_balances.json
+          GINGER_FAAS_SESSION: ${{ secrets.GINGER_FAAS_SESSION }}
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+        run: python3 .github/balances.py before
+
       - name: Jalankan bot (auto-stop 5j10m)
         id: bot
         env:
@@ -151,6 +163,18 @@ jobs:
           fi
           exit $rc
 
+      # Snapshot balance sesudah sesi (jalan walau bot gagal/dibatalkan)
+      # -> selisih vs "Balance sebelum sesi" tampil di notifikasi.
+      - name: Balance sesudah sesi
+        if: always()
+        continue-on-error: true
+        env:
+          BAL_SITE: gingerfaucet
+          BALANCES_FILE: /tmp/gf_balances.json
+          GINGER_FAAS_SESSION: ${{ secrets.GINGER_FAAS_SESSION }}
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+        run: python3 .github/balances.py after
+
       # Berjalan walau langkah sebelumnya gagal/dibatalkan.
       - name: Notifikasi Telegram
         if: always()
@@ -163,6 +187,10 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUN_STARTED_AT: /tmp/run_started_at
           NOTIFY_ON_SUCCESS: "true"
+          # balance sebelum/sesudah sesi + tujuan FaucetPay (notify.py)
+          BALANCES_FILE: /tmp/gf_balances.json
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+          HEARTBEAT_LOG: /tmp/bot.log
         run: python3 .github/notify.py
 
       # Pengganti cron: run event=schedule tidak pernah tercipta di repo ini.
