@@ -305,6 +305,55 @@ class Claimer:
             log(f"klik checkbox gagal: {str(e)[:100]}")
             return False
 
+    def _quiet_page(self):
+        """Matikan loop render game 3D + iklan supaya main thread lega.
+
+        Three.js me-render terus-menerus di atas software WebGL (llvmpipe)
+        -> CPU runner habis -> main thread tak responsif -> page.evaluate()
+        dan mouse.click() Playwright menggantung berpuluh-puluh menit.
+        Caranya: rekam semua id rAF sesudah patch, lalu cancel semuanya.
+        """
+        try:
+            self._page.evaluate("""() => {
+                if (window.__tf_quiet) return;
+                window.__tf_quiet = true;
+                const ids = new Set();
+                const orig = window.requestAnimationFrame.bind(window);
+                window.requestAnimationFrame = cb => {
+                    const id = orig(cb); ids.add(id); return id;
+                };
+                setTimeout(() => {
+                    ids.forEach(id => {
+                        try { window.cancelAnimationFrame(id); } catch (e) {}
+                    });
+                    ids.clear();
+                    document.querySelectorAll('canvas').forEach(c => {
+                        try { c.remove(); } catch (e) {}
+                    });
+                    // iklan (bukan turnstile) — hemat CPU & memori
+                    document.querySelectorAll(
+                        'iframe:not([src*="challenges.cloudflare"])'
+                    ).forEach(f => { try { f.remove(); } catch (e) {} });
+                }, 400);
+            }""")
+            log("halaman dibisukan (loop 3D + iklan dimatikan)")
+        except Exception as e:
+            log(f"bisukan halaman gagal: {str(e)[:90]}")
+
+    def _widget_info(self):
+        """Diagnostik: apakah widget benar-benar ter-render & terlihat."""
+        try:
+            return self._page.evaluate("""() => {
+                const e = document.getElementById('tf-manual');
+                if (!e) return null;
+                const r = e.getBoundingClientRect();
+                return {w: Math.round(r.width), h: Math.round(r.height),
+                        iframes: e.querySelectorAll('iframe').length,
+                        html: e.innerHTML.length};
+            }""")
+        except Exception:
+            return None
+
     def _token_manual(self):
         """Jalur utama: render Turnstile langsung di halaman (tanpa dialog).
 
@@ -344,17 +393,23 @@ class Claimer:
         except Exception as e:
             log(f"render Turnstile manual gagal: {str(e)[:120]}")
             return ""
+        time.sleep(1.5)
+        info = self._widget_info()
+        log(f"widget: {info}")
 
         t0 = time.time()
         clicked = False
         last_err = ""
         resets = 0
+        last_ping = -999
         while time.time() - t0 < TOKEN_WAIT_TOTAL and not _stop.is_set():
+            el = int(time.time() - t0)
             try:
                 tok, err, ecode = page.evaluate(
                     "() => [window.__tf_token || '', window.__tf_err || 0,"
                     " window.__tf_errcode || '']")
-            except Exception:
+            except Exception as e:
+                log(f"evaluate gagal @{el}s: {str(e)[:110]}")
                 return ""
             if tok:
                 return tok
@@ -362,6 +417,11 @@ class Claimer:
                 last_err = ecode
                 log(f"Turnstile error-callback: kode={ecode} "
                     "(auto-retry, lanjut tunggu)")
+            # progres tiap 15 dtk supaya terlihat di log
+            if el - last_ping >= 15:
+                last_ping = el
+                st = self._widget_info()
+                log(f"  [{el}s] token=0 err={err or '-'} widget={st}")
             # 600010 = bot behavior detected -> Turnstile auto-retry tiap 8 dtk.
             # Jangan menyerah di error pertama: reset widget secara eksplisit
             # tiap ~20 dtk supaya challenge dijalankan ulang dari awal.
@@ -387,21 +447,34 @@ class Claimer:
         return ""
 
     def _open_dialog(self):
-        """Buka dialog captcha (tombol PLAY GAME). True kalau dialog terbuka."""
+        """Buka dialog captcha. Cepat-gagal kalau vault belum siap (CI)."""
         page = self._page
+        # Tombol cuma aktif kalau chestReady. Kalau label "Preparing Vault"
+        # / disabled -> jangan buang waktu klik (pasti gagal).
         try:
-            page.wait_for_selector("#play-button, [id*='play']", timeout=15000)
-        except Exception:
-            pass
+            state = page.evaluate("""() => {
+                const b = document.getElementById('play-game');
+                if (!b) return {found: false};
+                const s = b.querySelector('strong');
+                return {found: true, disabled: !!b.disabled,
+                        label: (s ? s.textContent : b.textContent || '').trim()};
+            }""")
+        except Exception as e:
+            log(f"cek tombol PLAY gagal: {str(e)[:80]}")
+            return False
+        if not state.get("found"):
+            log("tombol PLAY GAME tidak ada")
+            return False
+        if state.get("disabled") or "play" not in (state.get("label") or "").lower():
+            log(f"vault belum siap (label={state.get('label')!r}, "
+                f"disabled={state.get('disabled')}) -> lewati dialog")
+            return False
         try:
             page.get_by_role("button", name=re.compile(r"play game", re.I)).click(
-                timeout=8000)
-        except Exception:
-            try:
-                page.click("text=PLAY GAME", timeout=5000)
-            except Exception as e:
-                log(f"klik PLAY GAME gagal: {str(e)[:100]}")
-                return False
+                timeout=6000)
+        except Exception as e:
+            log(f"klik PLAY GAME gagal: {str(e)[:90]}")
+            return False
         # dialog = <dialog open>
         try:
             page.wait_for_function(
@@ -465,6 +538,9 @@ class Claimer:
         except Exception as e:
             log(f"goto error: {str(e)[:140]}")
             return "error"
+
+        # matikan loop 3D sebelum apa pun -> main thread lega (anti menggantung)
+        self._quiet_page()
 
         # dialog opsional — jalur render langsung tidak membutuhkannya
         if not self._open_dialog():
