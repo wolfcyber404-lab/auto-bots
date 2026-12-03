@@ -175,8 +175,16 @@ class Claimer:
         self._browser = self._pw.chromium.launch(
             executable_path=_find_chrome(),
             headless=False,
-            args=["--no-sandbox",
-                  "--disable-blink-features=AutomationControlled"],
+            args=[
+                "--no-sandbox",
+                "--disable-blink-features=AutomationControlled",
+                # brunhild.challenges.cloudflare.com HANYA punya AAAA (IPv6).
+                # Runner GitHub & mesin lokal tanpa IPv6 -> ERR_NAME_NOT_RESOLVED
+                # -> challenge Turnstile gagal (error-callback). Paksa IPv4.
+                # (2606:4700::6812:1092 -> 104.18.16.146, anycast Cloudflare)
+                "--host-resolver-rules="
+                "MAP brunhild.challenges.cloudflare.com 104.18.16.146",
+            ],
             ignore_default_args=["--enable-automation"],
         )
         self._ctx = self._browser.new_context(
@@ -191,6 +199,13 @@ class Claimer:
             "domain": "treasurefaucet.site", "path": "/",
         }])
         self._page = self._ctx.new_page()
+        # diagnosis: permintaan gagal ke Cloudflare + error console
+        self._page.on("requestfailed", lambda r: log(
+            f"req gagal: {r.url[:110]} ({r.failure})")
+            if "cloudflare" in r.url else None)
+        self._page.on("console", lambda m: log(
+            f"console: {m.text[:160]}")
+            if m.type == "error" and "cloudflare" in m.text.lower() else None)
         log(f"browser siap ({os.path.basename(os.path.dirname(_find_chrome()))})")
 
     def stop(self):
@@ -285,7 +300,11 @@ class Claimer:
                 window.turnstile.render(d, {
                     sitekey: '0x4AAAAAAGNvFtj1Ab-cJ4sc',
                     callback: t => { window.__tf_token = t; },
-                    'error-callback': () => { window.__tf_err = 1; },
+                    'error-callback': c => {
+                        window.__tf_err = 1;
+                        window.__tf_errcode = String(c || '?');
+                    },
+                    'expired-callback': () => {},
                 });
             }""")
         except Exception as e:
@@ -296,14 +315,15 @@ class Claimer:
         clicked = False
         while time.time() - t0 < TOKEN_WAIT_TOTAL and not _stop.is_set():
             try:
-                tok, err = page.evaluate(
-                    "() => [window.__tf_token || '', window.__tf_err || 0]")
+                tok, err, ecode = page.evaluate(
+                    "() => [window.__tf_token || '', window.__tf_err || 0,"
+                    " window.__tf_errcode || '']")
             except Exception:
                 return ""
             if tok:
                 return tok
             if err:
-                log("Turnstile error-callback (widget gagal)")
+                log(f"Turnstile error-callback (widget gagal): kode={ecode}")
                 return ""
             if not clicked and time.time() - t0 > 15:
                 clicked = self._click_checkbox()
