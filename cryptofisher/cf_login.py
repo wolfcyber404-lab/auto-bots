@@ -175,6 +175,20 @@ def _pct_text(prompt, task, fmt=None):
         % (prompt, fmt, task))
 
 
+# throttle global: free tier hanya ~15 request/menit -> tanpa jeda,
+# solver dua-stage (deteksi + verify tiap ronde) langsung dibombardir 429.
+_GEMINI_LAST = [0.0]
+GEMINI_MIN_GAP = 5.0  # detik minimal antar panggilan Gemini (~12/menit,
+                      # aman di bawah limit ~15 RPM free tier)
+
+
+def _gemini_throttle():
+    dt = time.time() - _GEMINI_LAST[0]
+    if dt < GEMINI_MIN_GAP:
+        time.sleep(GEMINI_MIN_GAP - dt)
+    _GEMINI_LAST[0] = time.time()
+
+
 def _gemini_call(text, img_b64, logfn, parse, tag="gemini", tokens=400,
                  rounds=3):
     """Rotasi model Gemini + retry (503/429/timeout sering).
@@ -205,6 +219,7 @@ def _gemini_call(text, img_b64, logfn, parse, tag="gemini", tokens=400,
             req = urllib.request.Request(
                 url, data=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"})
+            _gemini_throttle()
             try:
                 with urllib.request.urlopen(req, timeout=90) as r:
                     data = json.loads(r.read())
@@ -221,7 +236,9 @@ def _gemini_call(text, img_b64, logfn, parse, tag="gemini", tokens=400,
             except Exception as e:
                 last_err = f"{model}: {str(e)[:150]}"
                 logfn(f"{tag} gagal -> {last_err}")
-                time.sleep(2)
+                # 429 = kuota per-menit habis -> jeda panjang, jangan
+                # langsung tembak model berikutnya (pasti ikut 429)
+                time.sleep(12 if "429" in str(e) else 2)
     logfn(f"{tag} semua model gagal: {last_err}")
     return None
 
@@ -561,7 +578,8 @@ def _canvas_js(frame):
             " if (!c) return null;"
             " const r = c.getBoundingClientRect();"
             " if (r.width < 40 || r.height < 40) return null;"
-            " return {png: c.toDataURL('image/png'),"
+            " if (r.width > 900) return null;"  # canvas lebar penuh = bukan
+            " return {png: c.toDataURL('image/png'),"  # milik hCaptcha
             "         x: r.x, y: r.y, w: r.width, h: r.height}; }")
     except Exception:
         return None
@@ -609,37 +627,73 @@ def _log_frames(page, logfn):
 
 
 def _find_canvas(page, logfn, wait_s=20):
-    """Cari canvas challenge di SEMUA frame halaman.
+    """Cari canvas challenge hCaptcha di SEMUA frame halaman.
 
     hCaptcha berganti struktur (src iframe lama 'frame=challenge' bisa tak
     cocok, canvas bisa pindah ke iframe bersarang) -> jangan andalkan satu
     selector; pindai page.frames, dan kalau screenshot gagal baca canvas
-    via JS. -> (frame, bb, shot) ATAU (None, None, None).
+    via JS. Canvas halaman lain (grafik situs, lebar penuh 1366px) harus
+    DITOLAK: canvas hCaptcha selalu kecil (<=700px). -> (frame, bb, shot)
+    ATAU (None, None, None).
     """
     deadline = time.time() + wait_s
     while True:
-        # frame challenge/bframe dulu, frame lain belakangan (cadangan)
-        frames = sorted(page.frames,
-                        key=lambda f: 0 if any(
-                            k in (f.url or "").lower()
-                            for k in ("challenge", "bframe")) else 1)
-        for fr in frames:
+        # frame hCaptcha dulu, lalu frame lain; dalam tiap kelompok,
+        # canvas kecil (milik challenge) didahulukan
+        def _prio(fr):
+            u = (fr.url or "").lower()
+            hc = 0 if any(k in u for k in
+                          ("hcaptcha", "challenge", "bframe")) else 1
+            return hc
+        cands = sorted(page.frames, key=_prio)
+        # kumpulkan (prio, ukuran, frame, locator) dulu supaya canvas
+        # hCaptcha tak terlewati hanya karena urutan frame
+        found = []
+        for fr in cands:
             try:
                 cvl = fr.locator("canvas")
-                if not cvl.count():
-                    continue
-                cv = cvl.first
-                if not cv.is_visible(timeout=500):
-                    continue
-                bb = cv.bounding_box(timeout=2500)
-                shot = cv.screenshot(timeout=6000)
-                if bb and shot:
-                    return fr, bb, shot
-                js = _canvas_js(fr)  # screenshot gagal -> baca via JS
-                if js:
-                    return fr, js[0], js[1]
+                n = cvl.count()
             except Exception:
                 continue
+            for i in range(min(n, 4)):
+                try:
+                    cv = cvl.nth(i)
+                    if not cv.is_visible(timeout=300):
+                        continue
+                    bb = cv.bounding_box(timeout=2000)
+                    if not bb:
+                        continue
+                    found.append((_prio(fr), bb["width"], fr, cv, bb))
+                except Exception:
+                    continue
+        # canvas hCaptcha: dari frame hcaptcha & tak lebar penuh
+        pick = None
+        for prio, w, fr, cv, bb in found:
+            if prio == 0 and w <= 700:
+                pick = (fr, cv, bb)
+                break
+        if pick is None:
+            for prio, w, fr, cv, bb in found:
+                if w <= 700:  # frame tak dikenal tapi ukuran wajar
+                    pick = (fr, cv, bb)
+                    break
+        if pick is None and found and (deadline - time.time()) < 4:
+            # opsi terakhir: canvas apa pun (lebar penuh) — hanya saat
+            # hampir habis waktu, supaya tetap ada cadangan
+            prio, w, fr, cv, bb = found[0]
+            pick = (fr, cv, bb)
+            logfn(f"pakai canvas lebar {int(w)}px (cadangan)")
+        if pick:
+            fr, cv, bb = pick
+            try:
+                shot = cv.screenshot(timeout=6000)
+            except Exception:
+                shot = None
+            if shot:
+                return fr, bb, shot
+            js = _canvas_js(fr)  # screenshot gagal -> baca via JS
+            if js:
+                return fr, js[0], js[1]
         if time.time() >= deadline:
             break
         page.wait_for_timeout(1000)
@@ -822,7 +876,7 @@ def _find_chrome():
     return None
 
 
-def solve_captcha(page, timeout=400):
+def solve_captcha(page, timeout=500):
     """Klik checkbox hCaptcha; kalau challenge gambar muncul, solve pakai
     Gemini. -> bool."""
     # tunggu iframe hCaptcha muncul
