@@ -9,3 +9,6 @@ code.txt.used
 
 # cookie sesi buxy (sama sensitifnya dengan code.txt)
 state.json
+
+# log bot thecryptotaxi (jangan ter-commit)
+auto.log

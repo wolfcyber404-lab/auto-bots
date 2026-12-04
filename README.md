@@ -1,4 +1,4 @@
-# 🤖 auto-bots — 4 bot auto-claim berjalan 24/7 di GitHub Actions
+# 🤖 auto-bots — 5 bot auto-claim berjalan 24/7 di GitHub Actions
 
 Gratis, **tanpa kartu kredit**, tanpa nomor HP. Semua bot di-repo ini
 dijalankan bergantian oleh GitHub Actions dengan pola *auto-stop + jadwal*.
@@ -9,6 +9,7 @@ dijalankan bergantian oleh GitHub Actions dengan pola *auto-stop + jadwal*.
 | **scrapper** | tronscrapper / dogescrapper / pepescrapper / satoshiscrapper / ltcscrapper | stdlib saja | `FAUCETPAY_EMAIL` |
 | **gingerfaucet** | gingerfaucet.site | `requests`, Playwright + Chromium + Xvfb | `GINGER_FAAS_SESSION`, `GINGER_GEMINI_API_KEY` |
 | **buxy** | buxy.top | Playwright + Chromium + Xvfb | `BUXY_EMAIL`, `BUXY_PASSWORD`, `FAUCETPAY_EMAIL`, `BUXY_COOKIES` |
+| **thecryptotaxi** | thecryptotaxi.com | stdlib saja (murni HTTP) | `TAXI_COOKIE` (+ `FAUCETPAY_EMAIL` untuk label notifikasi) |
 
 ## Cara kerja
 
@@ -35,8 +36,9 @@ cron tiap 5 jam  →  job mulai  →  bot jalan  →  auto-stop setelah ~5 jam
 | `scrapper.yml` | `25 */5 * * *` | 5j25m |
 | `gingerfaucet.yml` | `40 */5 * * *` | 5j10m (ada instalasi browser) |
 | `buxy.yml` | `55 */5 * * *` | 5 jam |
+| `taxi.yml` | `50 */5 * * *` | 5 jam |
 
-Digeser 15 menit supaya keempatnya tidak start di detik yang sama.
+Digeser 15 menit supaya kelimanya tidak start di detik yang sama.
 
 ## Cara menambahkan / mengubah secret
 
@@ -50,6 +52,7 @@ Digeser 15 menit supaya keempatnya tidak start di detik yang sama.
 | `GINGER_GEMINI_API_KEY` | https://aistudio.google.com/apikey |
 | `BUXY_EMAIL` | Email login akun buxy.top |
 | `BUXY_PASSWORD` | Password akun buxy.top |
+| `TAXI_COOKIE` | Cookie `__Host-ct_s` akun thecryptotaxi.com (F12 → Application → Cookies) |
 | `BUXY_COOKIES` | Isi file `state.json` hasil bot lokal (lihat di bawah) |
 
 > Nilai secret **tidak pernah muncul di log** — GitHub otomatis menandainya `***`.
@@ -131,7 +134,8 @@ auto-bots/
 │   ├── cryptofisher.yml
 │   ├── scrapper.yml
 │   ├── gingerfaucet.yml
-│   └── buxy.yml
+│   ├── buxy.yml
+│   └── taxi.yml
 ├── cryptofisher/
 │   ├── cryptofisher_pro.py
 │   └── cf_pro_config.json      # cookie & wd_email kosong (diisi Secret)
@@ -144,6 +148,8 @@ auto-bots/
 │   └── config.env              # FAAS_SESSION & GEMINI_API_KEY kosong
 ├── buxy/
 │   └── buxy_auto.py            # kredensial dari env (BUXY_* Secret)
+├── thecryptotaxi/
+│   └── taxi_auto.py            # cookie dari env (TAXI_COOKIE Secret)
 ├── .gitignore
 └── README.md
 ```
