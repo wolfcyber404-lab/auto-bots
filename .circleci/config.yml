@@ -9,18 +9,19 @@ version: 2.1
 #
 # Dipantau (6 bot): cryptofisher, scrapper, gingerfaucet, buxy, taxi, catraid.
 #
-# Cara pakai (2 langkah UI — TIDAK bisa lewat API, butuh admin org):
-#   1. Environment Variables (Project Settings):
-#        GH_PAT        -> token GitHub (repo auto-bots, Actions rw)
-#        TG_TOKEN      -> token bot Telegram
-#        TG_CHAT_ID    -> chat id penerima
-#      Semua masked di log; API CircleCI menolak tulis (403/404).
-#   2. Schedules (Project Setup -> Schedules -> Add Schedule):
-#        branch main, attribution = scheduling system,
-#        jam 00:23, 04:23, 08:23, 12:23, 16:23, 20:23 UTC
-#        (= cron 23 */4 * * * UTC).
+# Cara pakai (SUDAH TERPASANG — jangan diubah sembarangan):
+#   1. Environment Variables (Project Settings -> Environment Variables):
+#        GH_PAT        - token GitHub (repo auto-bots, Actions rw)
+#        TG_TOKEN      - token bot Telegram
+#        TG_CHAT_ID    - chat id penerima
+#      Semua masked di log. API CircleCI MENOLAK semua tulisan (403/404)
+#      untuk akun ini, jadi ketiganya diisi lewat UI.
+#   2. Jadwal: Project Settings -> Project Setup -> "New Schedule trigger"
+#      pada pipeline GitHub App "auto-bots (copy)" (id a5e9b136):
+#        cron 23 */4 * * * UTC | attribution = Scheduling system
+#        | trigger status ON.
+#      (Menu "Schedules" lama sudah dihapus CircleCI -> sekarang Triggers.)
 #   3. Uji: Run Pipeline -> Add parameter -> intro=true -> Run.
-#      (Atau biarkan — jadwal di atas sudah memicu sendiri.)
 #
 # Biaya: job ~30 detik, jauh di bawah 30.000 kredit/bulan plan
 # gratis. BUKAN untuk menjalankan bot (butuh ~150.000 menit/bulan).
