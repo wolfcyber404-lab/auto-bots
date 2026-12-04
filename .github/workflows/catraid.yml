@@ -1,0 +1,185 @@
+# CatRaid Auto (catraid.com) — jalan 24/7 di GitHub Actions.
+# Murni HTTP (stdlib Python) — TIDAK butuh Chromium/Xvfb.
+# Otomatis: kumpul Peti Perang, rekrut hero (50% CAT baru / 50% tabung),
+# klaim quest, elixir boost, bonus iklan berjenjang.
+#
+# Auto-WD: aktif (AUTO_WD=True) — saat saldo >= 100 000 CAT kirim ke
+# alamat FaucetPay BEP20 yang sudah tersimpan di akun (min WD = min form).
+
+name: CatRaid
+
+on:
+  schedule:
+    - cron: '45 */5 * * *' # tiap 5 jam (UTC), digeser biar tidak tabrakan
+  workflow_dispatch:
+    inputs:
+      run_seconds:
+        description: 'Durasi bot dalam detik (0 = default)'
+        required: false
+        default: '0'
+
+concurrency:
+  group: catraid
+  cancel-in-progress: false
+
+permissions:
+  contents: write # untuk heartbeat
+  actions: write # self-chain (cron repo mati)
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Cadangan waktu mulai untuk notifikasi (github.run_started_at bisa kosong)
+      - name: Catat waktu mulai
+        run: date -u +%Y-%m-%dT%H:%M:%SZ > /tmp/run_started_at
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # GitHub menonaktifkan scheduled workflow setelah 60 hari tanpa
+      # aktivitas repo. Heartbeat tiap ~30 hari menjaganya tetap hidup.
+      - name: Heartbeat (jaga workflow tetap aktif)
+        run: |
+          LAST=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+          NOW=$(date +%s)
+          if [ $(( NOW - LAST )) -gt 2592000 ]; then
+            date -u +%Y-%m-%dT%H:%M:%SZ > .heartbeat
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .heartbeat
+            git commit -m "chore: heartbeat agar scheduled workflow tetap aktif"
+            git push
+          fi
+
+      # Stdlib-only: tidak ada pip install sama sekali.
+      - name: Verifikasi Python
+        run: python3 -c "import urllib.request, json; print('python OK')"
+
+      - name: Jalankan bot (auto-stop 5 jam)
+        id: bot
+        env:
+          # cookie sesi dari Secret — repo public, tidak boleh di kode
+          CATRAID_COOKIE: ${{ secrets.CATRAID_COOKIE }}
+          RUN_SECONDS: ${{ inputs.run_seconds || '0' }}
+          # heartbeat: status berkala ke Telegram selama bot berjalan
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: CatRaid
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: /tmp/run_started_at
+          HEARTBEAT_SECONDS: "300"
+          HEARTBEAT_LOG: /tmp/bot.log
+          # saldo dibaca dari log bot (Ringkas saldo) — balances.py tidak
+          # mengenal catraid, matikan agar tidak menampilkan milik bot lain
+          HEARTBEAT_BALANCE: "0"
+        run: |
+          set +e
+          if [ -z "$CATRAID_COOKIE" ]; then
+            echo "CATRAID_COOKIE kosong — isi di Settings > Secrets"
+            exit 1
+          fi
+          DUR="${RUN_SECONDS:-}"
+          if [ -z "$DUR" ] || [ "$DUR" = "0" ]; then DUR=18000; fi
+          echo "durasi bot: ${DUR}s"
+          export RUN_DURATION="$DUR"
+
+          # heartbeat Telegram berkala (default tiap 300 detik / 5 menit)
+          HB_SECS="${HEARTBEAT_SECONDS:-300}"
+          HB_STOP=/tmp/hb_stop_$$
+          rm -f "$HB_STOP"
+          (
+            while true; do
+              sleep "$HB_SECS"
+              [ -f "$HB_STOP" ] && break
+              python3 "$GITHUB_WORKSPACE/.github/notify.py" --heartbeat || true
+            done
+          ) &
+          HB_PID=$!
+          echo "heartbeat Telegram tiap ${HB_SECS}s (pid $HB_PID)"
+
+          cd catraid
+          timeout --kill-after=30 "$DUR" python3 -u catraid_auto.py 2>&1 | tee /tmp/bot.log
+          rc=${PIPESTATUS[0]}
+
+          touch "$HB_STOP"
+          kill "$HB_PID" 2>/dev/null
+          wait "$HB_PID" 2>/dev/null
+
+          echo "exit code: $rc"
+          # 124/137 = auto-stop tercapai lewat `timeout` -> BUKAN kegagalan
+          if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
+            echo "auto-stop tercapai — dianggap normal"
+            exit 0
+          fi
+          exit $rc
+
+      # Saldo sebelum/sesudah sesi dibaca dari log bot ("saldo awal",
+      # "saldo A -> B") lalu diformat untuk notifikasi notify.py.
+      - name: Ringkas saldo dari log
+        if: always()
+        continue-on-error: true
+        env:
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          try:
+              log = open("/tmp/bot.log", encoding="utf-8", errors="replace").read()
+          except OSError:
+              log = ""
+          before = None
+          m = re.search(r"saldo awal:\s*([\d.]+)", log)
+          if m:
+              before = float(m.group(1))
+          after = None
+          for m in re.finditer(r"saldo\s+([\d.]+)\s*->\s*([\d.]+)", log):
+              v = float(m.group(2))
+              if v > 0:
+                  after = v
+          if after is None:
+              after = before
+          out = {"faucetpay": os.environ.get("FAUCETPAY_EMAIL", "")}
+          if before is not None:
+              out["before"] = {"balances": {"CAT": before}}
+          if after is not None:
+              out["after"] = {"balances": {"CAT": after}}
+          with open("/tmp/catraid_balances.json", "w") as f:
+              json.dump(out, f)
+          print(f"saldo sesi: awal={before} akhir={after}")
+          PY
+
+      # Berjalan walau langkah sebelumnya gagal/dibatalkan.
+      # Gagal kirim notifikasi tidak pernah menjatuhkan job (continue-on-error).
+      - name: Notifikasi Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: CatRaid
+          JOB_STATUS: ${{ steps.bot.outcome || job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: /tmp/run_started_at
+          NOTIFY_ON_SUCCESS: "true"
+          # saldo awal/akhir sesi (notify.py)
+          BALANCES_FILE: /tmp/catraid_balances.json
+          HEARTBEAT_LOG: /tmp/bot.log
+          HEARTBEAT_BALANCE: "0"
+        run: python3 .github/notify.py
+
+      # Pengganti cron: run event=schedule tidak pernah tercipta di repo ini.
+      # Run berdurasi penuh menjadwalkan run berikutnya sendiri (self-chain).
+      - name: Jadwalkan run berikutnya (self-chain)
+        if: always() && (inputs.run_seconds == '' || inputs.run_seconds == '0')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/schedule_next.py .github/workflows/catraid.yml

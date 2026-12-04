@@ -10,5 +10,8 @@ code.txt.used
 # cookie sesi buxy (sama sensitifnya dengan code.txt)
 state.json
 
+# cookie sesi catraid (jangan ter-commit — repo public)
+cookie.txt
+
 # log bot thecryptotaxi (jangan ter-commit)
 auto.log
