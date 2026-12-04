@@ -551,6 +551,121 @@ def _is_drag(prompt):
     return "drag" in p
 
 
+def _canvas_js(frame):
+    """Cadangan kalau screenshot Playwright gagal: baca canvas langsung
+    dari dalam frame via toDataURL -> (bb halaman, bytes_png) / None."""
+    import base64 as _b64
+    try:
+        data = frame.evaluate(
+            "() => { const c = document.querySelector('canvas');"
+            " if (!c) return null;"
+            " const r = c.getBoundingClientRect();"
+            " if (r.width < 40 || r.height < 40) return null;"
+            " return {png: c.toDataURL('image/png'),"
+            "         x: r.x, y: r.y, w: r.width, h: r.height}; }")
+    except Exception:
+        return None
+    if not data or not data.get("png") or not data.get("w"):
+        return None
+    try:
+        raw = _b64.b64decode(data["png"].split(",", 1)[-1])
+    except Exception:
+        return None
+    if len(raw) < 1200:  # canvas kosong / belum digambar
+        return None
+    ox = oy = 0.0
+    try:
+        # posisi iframe challenge terhadap halaman utama
+        fe = frame.frame_element().bounding_box()
+        if fe:
+            ox, oy = fe["x"], fe["y"]
+    except Exception:
+        pass
+    return ({"x": ox + data["x"], "y": oy + data["y"],
+             "width": data["w"], "height": data["h"]}, raw)
+
+
+def _log_frames(page, logfn):
+    """Diagnostik saat canvas tak ditemukan: frame mana saja yang ada."""
+    try:
+        for i, fr in enumerate(page.frames):
+            try:
+                n = fr.locator("canvas").count()
+            except Exception:
+                n = "?"
+            logfn(f"  frame[{i}] canvas={n} {(fr.url or '')[:80]}")
+        for fr in page.frames:
+            u = (fr.url or "").lower()
+            if "challenge" in u or "bframe" in u:
+                try:
+                    h = fr.evaluate("() => document.body ? "
+                                    "document.body.innerHTML.slice(0,240)"
+                                    " : ''")
+                    logfn(f"  challenge html: {h}")
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def _find_canvas(page, logfn, wait_s=20):
+    """Cari canvas challenge di SEMUA frame halaman.
+
+    hCaptcha berganti struktur (src iframe lama 'frame=challenge' bisa tak
+    cocok, canvas bisa pindah ke iframe bersarang) -> jangan andalkan satu
+    selector; pindai page.frames, dan kalau screenshot gagal baca canvas
+    via JS. -> (frame, bb, shot) ATAU (None, None, None).
+    """
+    deadline = time.time() + wait_s
+    while True:
+        # frame challenge/bframe dulu, frame lain belakangan (cadangan)
+        frames = sorted(page.frames,
+                        key=lambda f: 0 if any(
+                            k in (f.url or "").lower()
+                            for k in ("challenge", "bframe")) else 1)
+        for fr in frames:
+            try:
+                cvl = fr.locator("canvas")
+                if not cvl.count():
+                    continue
+                cv = cvl.first
+                if not cv.is_visible(timeout=500):
+                    continue
+                bb = cv.bounding_box(timeout=2500)
+                shot = cv.screenshot(timeout=6000)
+                if bb and shot:
+                    return fr, bb, shot
+                js = _canvas_js(fr)  # screenshot gagal -> baca via JS
+                if js:
+                    return fr, js[0], js[1]
+            except Exception:
+                continue
+        if time.time() >= deadline:
+            break
+        page.wait_for_timeout(1000)
+    _log_frames(page, logfn)
+    return None, None, None
+
+
+def _loc_any(page, cf, selector):
+    """Cari locator lintas frame: dulu di frame tempat canvas (cf), kalau
+    tak ada pindai SEMUA frame (struktur hCaptcha bisa bersarang)."""
+    try:
+        loc = cf.locator(selector)
+        if loc.count():
+            return loc
+    except Exception:
+        pass
+    for fr in page.frames:
+        try:
+            loc = fr.locator(selector)
+            if loc.count():
+                return loc
+        except Exception:
+            continue
+    return None
+
+
 def solve_challenge(page, logfn):
     """Selesaikan challenge hCaptcha (drag ATAUPUN klik-pilih).
 
@@ -560,26 +675,15 @@ def solve_challenge(page, logfn):
     if not GEMINI_KEY:
         logfn("GEMINI_API_KEY kosong — challenge tak bisa diselesaikan")
         return False
-    cf = page.frame_locator("iframe[src*='frame=challenge']")
     # canvas baru muncul beberapa detik sesudah iframe kelihatan -> tunggu
     # sabar (dulu timeout 5s sering keburu sebelum challenge selesai gambar).
-    cv = cf.locator("canvas").first
-    shot = bb = None
-    for _ in range(12):
-        try:
-            if cv.is_visible(timeout=1500):
-                bb = cv.bounding_box(timeout=3000)
-                shot = cv.screenshot(timeout=6000)
-                break
-        except Exception:
-            pass
-        page.wait_for_timeout(1500)
-    if not bb or not shot:
+    cf, bb, shot = _find_canvas(page, logfn, wait_s=20)
+    if cf is None or not bb or not shot:
         logfn("canvas challenge tak terlihat (screenshot gagal)")
         return False
     try:
-        prompt = cf.locator(".challenge-prompt, h2").first.inner_text(
-            timeout=3000).strip()
+        pl = _loc_any(page, cf, ".challenge-prompt, h2")
+        prompt = (pl.first.inner_text(timeout=3000) if pl else "").strip()
     except Exception:
         prompt = ""
     logfn(f"prompt: {prompt[:90]}")
@@ -663,8 +767,10 @@ def solve_challenge(page, logfn):
             return False
         if not pts:
             try:
-                cf.locator(".skip").first.click(timeout=5000)
-                logfn("klik Skip (tak ada objek cocok)")
+                sl = _loc_any(page, cf, ".skip")
+                if sl:
+                    sl.first.click(timeout=5000)
+                    logfn("klik Skip (tak ada objek cocok)")
             except Exception:
                 pass
             page.wait_for_timeout(2000)
@@ -682,12 +788,14 @@ def solve_challenge(page, logfn):
             page.wait_for_timeout(450)
     # submit — baca teks dulu: kalau "Skip", seleksi tak ter-register
     try:
-        btn = cf.locator(".button-submit")
-        if btn.count():
+        btn = _loc_any(page, cf, ".button-submit")
+        if btn and btn.count():
             txt = (btn.first.inner_text(timeout=3000) or "").strip()
             logfn(f"tombol submit: {txt!r}")
             btn.first.click(timeout=5000)
             logfn("tombol submit diklik")
+        else:
+            logfn("tombol submit tak ditemukan")
     except Exception as e:
         logfn(f"submit gagal: {str(e)[:80]}")
     page.wait_for_timeout(2500)
