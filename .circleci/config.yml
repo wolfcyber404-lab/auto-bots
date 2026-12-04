@@ -1,0 +1,52 @@
+version: 2.1
+
+# ============================================================
+# Watchdog EKSTERNAL (CircleCI) untuk bot GitHub Actions.
+#
+# Kenapa di CircleCI: self-chain & chain_guard GitHub ikut mati
+# kalau GitHub-nya sendiri bermasalah. Watchdog ini berjana di
+# LUAR GitHub sehingga masih bisa mendeteksi & dispatch ulang.
+#
+# Cara pakai:
+#   1. Ikuti repo ini di app.circleci.com (Projects -> Set Up).
+#   2. Environment Variables (Project Settings): GH_PAT, TG_TOKEN,
+#      TG_CHAT_ID (semua masked di log).
+#   3. Jadwal: Project Setup -> Schedule+ :
+#        cron 23 */4 * * * (UTC), branch main,
+#        attribution = scheduling system.
+#      (Kalau form minta hari/jam: 00:23, 04:23, 08:23,
+#       12:23, 16:23, 20:23 UTC.)
+#   4. Uji: Run Pipeline -> Add parameter -> intro=true -> Run.
+#
+# Biaya: job ~30 detik, jauh di bawah 30.000 kredit/bulan plan
+# gratis. BUKAN untuk menjalankan bot (butuh ~150.000 menit/bulan).
+# ============================================================
+
+parameters:
+  intro:
+    type: boolean
+    default: false
+    description: true -> kirim pesan perkenalan ke Telegram
+
+jobs:
+  watchdog:
+    parameters:
+      intro:
+        type: boolean
+        default: false
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - run:
+          name: Cek 4 bot GitHub Actions — dispatch ulang bila mati
+          command: python3 .github/watchdog.py
+          environment:
+            WATCHDOG_INTRO: << parameters.intro >>
+            WATCHDOG_TRIGGER: << pipeline.trigger_source >>
+
+workflows:
+  watchdog:
+    jobs:
+      - watchdog:
+          intro: << pipeline.parameters.intro >>
