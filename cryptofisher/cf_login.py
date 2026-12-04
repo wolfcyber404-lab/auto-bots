@@ -178,8 +178,28 @@ def _pct_text(prompt, task, fmt=None):
 # throttle global: free tier hanya ~15 request/menit -> tanpa jeda,
 # solver dua-stage (deteksi + verify tiap ronde) langsung dibombardir 429.
 _GEMINI_LAST = [0.0]
-GEMINI_MIN_GAP = 5.0  # detik minimal antar panggilan Gemini (~12/menit,
-                      # aman di bawah limit ~15 RPM free tier)
+GEMINI_MIN_GAP = 6.0  # detik minimal antar panggilan (~10/menit).
+                      # claim_worker gingerfaucet (key sama) memakai ~3,3
+                      # menit -> total ~13,3/menit, aman di bawah 15 RPM.
+
+# 429 BERTURUT-TURUT lintas panggilan. Kuota free tier itu HARIAN (reset
+# ~08:00 UTC) -> kalau semua model sudah 429 belasan kali, menunggu di
+# dalam attempt ini percuma; berhenti cepat supaya attempt ulang berikutnya
+# (sesi baru) tidak ikut membakar sisa waktu & kuota.
+_Q429 = {"n": 0}
+Q429_GIVE_UP = 10
+
+
+def _q429_reset():
+    _Q429["n"] = 0
+
+
+def _q429_bump(err):
+    """Catat 429; -> True kalau sudah waktunya menyerah."""
+    if "429" in str(err):
+        _Q429["n"] += 1
+        return _Q429["n"] >= Q429_GIVE_UP
+    return False
 
 
 def _gemini_throttle():
@@ -230,12 +250,18 @@ def _gemini_call(text, img_b64, logfn, parse, tag="gemini", tokens=400,
                     if pt.get("text"))
                 res = parse(txt)
                 if res is not UNREADABLE:
+                    _q429_reset()
                     return res
                 last_err = f"tak terbaca: {txt[:180]!r}"
                 logfn(f"{tag} balas tak terbaca ({model}): {txt[:220]!r}")
             except Exception as e:
                 last_err = f"{model}: {str(e)[:150]}"
                 logfn(f"{tag} gagal -> {last_err}")
+                if _q429_bump(e):
+                    # kuota harian habis -> jangan buang 15s x putaran lagi
+                    logfn(f"{tag} menyerah: {Q429_GIVE_UP}x429 berturut "
+                          "(kuota harian habis)")
+                    return None
                 # 429 = kuota per-menit habis -> jeda panjang, jangan
                 # langsung tembak model berikutnya (pasti ikut 429)
                 time.sleep(12 if "429" in str(e) else 2)
@@ -515,8 +541,9 @@ def _ask_gemini(prompt, img_b64, mode, logfn):
             req = urllib.request.Request(
                 url, data=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=90) as r:
+            _gemini_throttle()  # JANGAN ditembak tanpa jeda: inilah
+            try:                # penyebab banjir 429 yang menghabiskan
+                with urllib.request.urlopen(req, timeout=90) as r:  # kuota
                     data = json.loads(r.read())
                 # parts bisa berupa teks berpikir dulu -> gabung SEMUA teks
                 txt = " ".join(
@@ -534,20 +561,30 @@ def _ask_gemini(prompt, img_b64, mode, logfn):
                         pairs = [(nums[i], nums[i + 1])
                                  for i in range(0, len(nums) - 1, 2)]
                         logfn(f"Gemini ({mode}/{model}): {pairs}")
+                        _q429_reset()
                         return pairs
                 else:
                     if nums:
                         logfn(f"Gemini ({mode}/{model}): {nums}")
+                        _q429_reset()
                         return nums
                     if "[]" in txt:
                         logfn("Gemini: tidak ada objek cocok")
+                        _q429_reset()
                         return []
                 last_err = f"tak terbaca: {txt[:180]!r}"
                 logfn(f"Gemini balas tak terbaca ({model}): {txt[:220]!r}")
             except Exception as e:
                 last_err = f"{model}: {str(e)[:150]}"
                 logfn(f"Gemini gagal -> {last_err}")
-                time.sleep(2)
+                if _q429_bump(e):
+                    # kuota harian habis -> jangan bakar 4 putaran penuh
+                    logfn(f"Gemini menyerah: {Q429_GIVE_UP}x429 berturut "
+                          "(kuota harian habis)")
+                    return None
+                # 429 = kuota per-menit habis -> jeda panjang (bukan 2s:
+                # tembak lagi dalam 2s dijamin 429 lagi & kuota makin habis)
+                time.sleep(12 if "429" in str(e) else 2)
     logfn(f"semua model Gemini gagal: {last_err}")
     return None
 
@@ -891,6 +928,13 @@ def solve_captcha(page, timeout=500):
     challenges = 0
     MAX_CHALLENGES = 10
     while time.time() < deadline:
+        # kuota Gemini harian habis -> solve tak mungkin lagi; berhenti
+        # cepat supaya attempt ulang berikutnya dapat sisa waktu penuh
+        # (dan workflow tak membakar 500s sia-sia)
+        if _Q429["n"] >= Q429_GIVE_UP:
+            log(f"kuota Gemini habis ({_Q429['n']}x429) — "
+                 "solve dihentikan, coba lagi setelah kuota reset")
+            return False
         # token sudah ada?
         val = page.evaluate(
             "() => { const t = document.querySelector("
