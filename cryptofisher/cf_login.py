@@ -133,6 +133,20 @@ def _to_pixels(nums, W, H):
             for x, y in nums]
 
 
+def _edge_filter(nums, W, H):
+    """Buang titik yang menempel di tepi gambar (mode click saja).
+
+    Penggaris persentase digambar DI ATAS citra pada tepi atas & kiri
+    (tick merah + label kuning) -> model sering "mendeteksi" artefak itu
+    sebagai objek. Titik di tepi bawah/kanan juga bukan pusat objek
+    valid: bukti log run 47311864948 — klik (66,469) pada gambar
+    500x471 (tepi bawah) -> tombol tetap 'Skip', klik tak terdaftar.
+    -> list titik yang lolos (boleh kosong).
+    """
+    return [(x, y) for x, y in nums
+            if 26 <= x <= W - 8 and 16 <= y <= H - 8]
+
+
 # penanda "jawaban tak terbaca" -> coba model berikutnya dalam rotasi
 UNREADABLE = object()
 
@@ -406,8 +420,12 @@ def _ask_detect(prompt, img_b64, mode, logfn):
         if pairs_raw:
             nums = _to_pixels([(float(a), float(b)) for a, b in pairs_raw],
                               W, H)
-            logfn(f"deteksi {len(nums)} objek (gambar {W}x{H})")
-            return nums
+            kept = _edge_filter(nums, W, H)
+            if len(kept) < len(nums):
+                logfn(f"  buang {len(nums) - len(kept)} titik di tepi "
+                      "(penggaris/artefak)")
+            logfn(f"deteksi {len(kept)} objek (gambar {W}x{H})")
+            return kept
         if "[]" in txt:
             logfn("deteksi: tak ada objek")
             return []
@@ -565,9 +583,13 @@ def _ask_gemini(prompt, img_b64, mode, logfn):
                         return pairs
                 else:
                     if nums:
-                        logfn(f"Gemini ({mode}/{model}): {nums}")
+                        kept = _edge_filter(nums, W, H)
+                        if len(kept) < len(nums):
+                            logfn(f"  buang {len(nums) - len(kept)} titik "
+                                  "di tepi (penggaris/artefak)")
+                        logfn(f"Gemini ({mode}/{model}): {kept}")
                         _q429_reset()
-                        return nums
+                        return kept  # boleh [] -> pemanggil klik Skip
                     if "[]" in txt:
                         logfn("Gemini: tidak ada objek cocok")
                         _q429_reset()
@@ -845,15 +867,28 @@ def solve_challenge(page, logfn):
                 pts = _ask_gemini(prompt, shot, "click", logfn)
             else:
                 pts = [objs[i - 1] for i in sorted(ver)]
-                # jumlah tak sesuai eksplisit prompt (mis. diminta 2 tapi
-                # verify pilih 6 / 0) -> minta jawaban langsung sekali lagi
-                if exp and len(pts) != exp:
-                    logfn(f"jumlah pilihan {len(pts)} != {exp} "
-                          "-> one-shot")
+                # verify memilih NOL padahal ada kandidat -> sering salah
+                # (bukti run 47311864948: 6/10 ronde verify [] dengan
+                # 1-3 kandidat -> Skip buta -> gagal). Jangan langsung
+                # Skip: minta one-shot dulu; one-shot bilang [] juga ->
+                # baru yakin memang tak ada yang cocok.
+                # Atau jumlah tak sesuai eksplisit prompt (mis. diminta 2
+                # tapi verify pilih 6) -> minta jawaban langsung sekali.
+                alt_needed = (not pts) or bool(exp and len(pts) != exp)
+                if alt_needed:
+                    if not pts:
+                        logfn("verify [] padahal ada kandidat "
+                              "-> one-shot dulu")
+                    else:
+                        logfn(f"jumlah pilihan {len(pts)} != {exp} "
+                              "-> one-shot")
                     alt = _ask_gemini(prompt, shot, "click", logfn)
                     if alt:
                         pts = alt
-                logfn(f"tahap-2 memilih {len(pts)}/{len(objs)} objek")
+                    elif alt is None and not pts:
+                        pts = None  # one-shot gagal -> ulangi ronde ini
+                if pts is not None:
+                    logfn(f"tahap-2 memilih {len(pts)}/{len(objs)} objek")
         if pts is None:
             return False
         if not pts:
@@ -926,7 +961,10 @@ def solve_captcha(page, timeout=500):
     deadline = time.time() + timeout
     clicked = False
     challenges = 0
-    MAX_CHALLENGES = 10
+    #18 (dulu10): bukti run47311864948 kehabisan10 percobaan padahal
+    # beberapa ronde hampir benar; ronde rata-rata ~18s ->18 ~=324s,
+    # masih di bawah timeout500s.
+    MAX_CHALLENGES = 18
     while time.time() < deadline:
         # kuota Gemini harian habis -> solve tak mungkin lagi; berhenti
         # cepat supaya attempt ulang berikutnya dapat sisa waktu penuh
