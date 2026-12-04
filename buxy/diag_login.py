@@ -61,6 +61,76 @@ def dump(pg, tag):
         print("elemen error err:", e, flush=True)
 
 
+def try_widget_click(pg):
+    """Klik checkbox Turnstile seakurat mungkin. Return jumlah klik.
+
+    Pelajaran v2: bounding_box('.captcha_ts') bisa jatuh di (0,24) — klik di
+    situ MELESET ke pinggir halaman dan menutup modal (click-outside).
+    v3: pakai bounding box IFRAME widget asli (locator iframe tembus shadow
+    DOM), dengan fallback force-click di dalam frame.
+    """
+    # modal login harus terbuka dulu
+    try:
+        login_vis = pg.locator("#login").is_visible()
+    except Exception:
+        login_vis = False
+    if not login_vis:
+        print(">>> modal login TERTUTUP — buka lagi", flush=True)
+        try:
+            pg.evaluate("()=>get_open_block_acc(2)")
+            pg.wait_for_timeout(2500)
+            pg.fill("#login", B.EMAIL)
+            pg.fill("#pas", B.PASSWORD)
+            pg.click("#login_btn")
+            pg.wait_for_timeout(6000)
+        except Exception as e:
+            print("reopen err:", e, flush=True)
+            return 0
+
+    try:
+        cb = pg.locator(".captcha_ts").first.bounding_box()
+        print(f"   .captcha_ts box={cb}", flush=True)
+    except Exception as e:
+        print("   .captcha_ts box err:", e, flush=True)
+
+    n = 0
+    try:
+        frames = pg.locator("iframe")
+        cnt = frames.count()
+        for k in range(cnt):
+            loc = frames.nth(k)
+            b, src = None, ""
+            try:
+                b = loc.bounding_box()
+                src = (loc.get_attribute("src") or "")[:70]
+            except Exception:
+                pass
+            print(f"   iframe[{k}] box={b} src={src}", flush=True)
+            if b and b["width"] > 100 and b["height"] > 30:
+                cx, cy = b["x"] + 30, b["y"] + b["height"] / 2
+                pg.mouse.click(cx, cy)
+                print(f">>> klik widget-iframe di ({cx:.0f},{cy:.0f})",
+                      flush=True)
+                n += 1
+                break
+    except Exception as e:
+        print("scan iframe err:", e, flush=True)
+
+    if n == 0:      # fallback: klik paksa di dalam frame Turnstile
+        try:
+            for f in pg.frames:
+                if "challenges.cloudflare.com" in (f.url or ""):
+                    f.locator("body").click(position={"x": 30, "y": 30},
+                                            force=True, timeout=5000)
+                    print(">>> force-click di dalam frame Turnstile",
+                          flush=True)
+                    n += 1
+                    break
+        except Exception as e:
+            print("force click err:", e, flush=True)
+    return n
+
+
 def main():
     if not B.EMAIL or not B.PASSWORD:
         print("BUXY_EMAIL/BUXY_PASSWORD kosong", flush=True)
@@ -104,7 +174,7 @@ def main():
         pg.click("#login_btn")
         print("== #login_btn diklik ==", flush=True)
 
-        clicked = False
+        clicked = 0
         for i in range(1, 15):           # ~70 detik observasi
             pg.wait_for_timeout(5000)
             try:
@@ -117,27 +187,14 @@ def main():
             print(f"[{i * 5:3d}s] token={tok!r} url={pg.url}", flush=True)
             if tok or "/channels" in pg.url:
                 break
-            # detik ke-10 & ke-30: klik checkbox (mouse mentah di koordinat
-            # halaman — locator.click ke frame body selalu timeout karena
-            # body iframe Turnstile tidak "actionable")
-            if i in (2, 6):
+            # detik ke-10, 30 & 50: klik checkbox seakurat mungkin
+            if i in (2, 6, 10):
                 if i == 2:
                     dump(pg, "sebelum klik checkbox")
-                try:
-                    box = pg.locator(".captcha_ts").bounding_box()
-                    if box:
-                        cx, cy = box["x"] + 30, box["y"] + box["height"] / 2
-                        pg.mouse.click(cx, cy)
-                        print(f">>> klik mentah checkbox di "
-                              f"({cx:.0f},{cy:.0f})", flush=True)
-                        clicked = True
-                    else:
-                        print(">>> .captcha_ts tidak ada bounding box",
-                              flush=True)
-                except Exception as e:
-                    print("klik mentah err:", e, flush=True)
+                clicked += try_widget_click(pg)
             if i in (6, 10, 14):
                 dump(pg, f"observasi {i * 5}s")
+        print(f"total klik widget: {clicked}", flush=True)
 
         dump(pg, "akhir")
         try:
