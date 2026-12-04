@@ -8,7 +8,7 @@ dijalankan bergantian oleh GitHub Actions dengan pola *auto-stop + jadwal*.
 | **cryptofisher** | cryptofisher.online | `requests` | `CRYPTOFISHER_COOKIE`, `FAUCETPAY_EMAIL` |
 | **scrapper** | tronscrapper / dogescrapper / pepescrapper / satoshiscrapper / ltcscrapper | stdlib saja | `FAUCETPAY_EMAIL` |
 | **gingerfaucet** | gingerfaucet.site | `requests`, Playwright + Chromium + Xvfb | `GINGER_FAAS_SESSION`, `GINGER_GEMINI_API_KEY` |
-| **buxy** | buxy.top | Playwright + Chromium + Xvfb | `BUXY_EMAIL`, `BUXY_PASSWORD`, `FAUCETPAY_EMAIL` |
+| **buxy** | buxy.top | Playwright + Chromium + Xvfb | `BUXY_EMAIL`, `BUXY_PASSWORD`, `FAUCETPAY_EMAIL`, `BUXY_COOKIES` |
 
 ## Cara kerja
 
@@ -50,12 +50,47 @@ Digeser 15 menit supaya keempatnya tidak start di detik yang sama.
 | `GINGER_GEMINI_API_KEY` | https://aistudio.google.com/apikey |
 | `BUXY_EMAIL` | Email login akun buxy.top |
 | `BUXY_PASSWORD` | Password akun buxy.top |
+| `BUXY_COOKIES` | Isi file `state.json` hasil bot lokal (lihat di bawah) |
 
 > Nilai secret **tidak pernah muncul di log** — GitHub otomatis menandainya `***`.
 
 > **buxy**: auto-WD **dimatikan** di GitHub (`BUXY_PAYOUT=0`) karena kode
 > konfirmasi 6 digit dari email harus ditulis manual. Jalankan bot dari
 > mesin lokal saat saldo ≥ 10 untuk menariknya ke FaucetPay.
+
+### Refresh cookie buxy (`BUXY_COOKIES`)
+
+Login Turnstile **tidak bisa diselesaikan dari IP datacenter GitHub**, jadi
+runner memakai cookie sesi hasil login bot lokal. Bot lokal otomatis menyimpan
+`/root/buxy/state.json` setiap login & setiap ronde surf. Kalau run GitHub
+gagal login ("cookie tersimpan tidak berlaku"), perbarui secret:
+
+```bash
+# 1. jalankan bot lokal dulu sebentar (sampai log "state sesi disimpan")
+# 2. unggah isi state.json ke Secret BUXY_COOKIES (API, terenkripsi)
+python - <<'PY'
+import base64, json, os, urllib.request
+from nacl import public
+TOKEN = os.environ["PAT"]            # PAT dengan scope repo
+REPO  = "wolfcyber404-lab/auto-bots"
+state = open("/root/buxy/state.json").read()
+json.loads(state)
+def api(m, p, b=None):
+    r = urllib.request.Request(f"https://api.github.com{p}",
+        data=json.dumps(b).encode() if b is not None else None, method=m,
+        headers={"Authorization": f"Bearer {TOKEN}",
+                 "Accept": "application/vnd.github+json"})
+    import urllib.error
+    try:
+        with urllib.request.urlopen(r, timeout=30) as x: return x.status, x.read()
+    except urllib.error.HTTPError as e: return e.code, e.read()
+st, pk = api("GET", f"/repos/{REPO}/actions/secrets/public-key"); pk = json.loads(pk)
+box = public.SealedBox(public.PublicKey(base64.b64decode(pk["key"])))
+enc = base64.b64encode(box.encrypt(state.encode())).decode()
+print("set:", api("PUT", f"/repos/{REPO}/actions/secrets/BUXY_COOKIES",
+      {"encrypted_value": enc, "key_id": pk["key_id"]})[0])
+PY
+```
 
 ## Cara menjalankan manual
 

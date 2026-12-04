@@ -6,3 +6,6 @@ __pycache__/
 /tmp/
 code.txt
 code.txt.used
+
+# cookie sesi buxy (sama sensitifnya dengan code.txt)
+state.json
