@@ -33,7 +33,8 @@ import urllib.request
 from datetime import datetime, timezone
 
 REPO = "wolfcyber404-lab/auto-bots"
-BOTS = ["cryptofisher.yml", "scrapper.yml", "gingerfaucet.yml", "buxy.yml"]
+BOTS = ["cryptofisher.yml", "scrapper.yml", "gingerfaucet.yml",
+        "buxy.yml", "taxi.yml"]
 DISABLE_FILE = ".github/chain_disable.txt"
 STALE_HOURS = float(os.environ.get("STALE_HOURS", "9"))
 GH_PAT = os.environ.get("GH_PAT", "").strip()
