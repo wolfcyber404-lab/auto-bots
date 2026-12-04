@@ -1,0 +1,203 @@
+# Buxy Auto (buxy.top) — jalan 24/7 di GitHub Actions.
+# Surfing iklan (3 pola: biasa / subscribe-gate / new-tab) + bonus harian.
+# Butuh Chromium (Playwright) + Xvfb.
+#
+# Auto-WD DIMATIKAN di GitHub (BUXY_PAYOUT=0): kode konfirmasi 6 digit dari
+# email harus ditulis manual, jadi penarikan tetap dijalankan dari mesin lokal.
+
+name: Buxy
+
+on:
+  schedule:
+    - cron: '55 */5 * * *' # tiap 5 jam (UTC), digeser biar tidak tabrakan
+  workflow_dispatch:
+    inputs:
+      run_seconds:
+        description: 'Durasi bot dalam detik (0 = default)'
+        required: false
+        default: '0'
+
+concurrency:
+  group: buxy
+  cancel-in-progress: false
+
+permissions:
+  contents: write # untuk heartbeat
+  actions: write # self-chain (cron repo mati)
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Cadangan waktu mulai untuk notifikasi (github.run_started_at bisa kosong)
+      - name: Catat waktu mulai
+        run: date -u +%Y-%m-%dT%H:%M:%SZ > /tmp/run_started_at
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # GitHub menonaktifkan scheduled workflow setelah 60 hari tanpa
+      # aktivitas repo. Heartbeat tiap ~30 hari menjaganya tetap hidup.
+      - name: Heartbeat (jaga workflow tetap aktif)
+        run: |
+          LAST=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+          NOW=$(date +%s)
+          if [ $(( NOW - LAST )) -gt 2592000 ]; then
+            date -u +%Y-%m-%dT%H:%M:%SZ > .heartbeat
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .heartbeat
+            git commit -m "chore: heartbeat agar scheduled workflow tetap aktif"
+            git push
+          fi
+
+      # Cache browser supaya tidak install Chromium dari nol tiap run.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('**/buxy_auto.py') }}
+
+      - name: Install dependensi
+        run: |
+          pip install playwright
+          # Verifikasi: kalau ada modul yang kurang, gagal SEKARANG
+          # (bukan diam-diam tidak jalan setelah install browser)
+          python -c "import playwright; print('playwright OK')"
+          python -m playwright install --with-deps chromium
+          command -v Xvfb >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
+          command -v node >/dev/null && echo "node: $(command -v node)"
+          command -v Xvfb >/dev/null && echo "Xvfb: $(command -v Xvfb)"
+
+      - name: Jalankan bot (auto-stop 5 jam)
+        id: bot
+        env:
+          # kredensial dari Secret — repo public, tidak boleh di kode
+          BUXY_EMAIL: ${{ secrets.BUXY_EMAIL }}
+          BUXY_PASSWORD: ${{ secrets.BUXY_PASSWORD }}
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+          # WD lokal saja: kode konfirmasi email tidak bisa ditulis di runner
+          BUXY_PAYOUT: "0"
+          RUN_SECONDS: ${{ inputs.run_seconds || '0' }}
+          # heartbeat: status berkala ke Telegram selama bot berjalan
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: Buxy
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: /tmp/run_started_at
+          HEARTBEAT_SECONDS: "300"
+          HEARTBEAT_LOG: /tmp/bot.log
+          # balances.py tidak mengenal buxy — matikan agar heartbeat tidak
+          # menampilkan saldo milik bot lain
+          HEARTBEAT_BALANCE: "0"
+        run: |
+          set +e
+          if [ -z "$BUXY_PASSWORD" ] || [ -z "$BUXY_EMAIL" ]; then
+            echo "BUXY_EMAIL/BUXY_PASSWORD kosong — isi di Settings > Secrets"
+            exit 1
+          fi
+          DUR="${RUN_SECONDS:-}"
+          if [ -z "$DUR" ] || [ "$DUR" = "0" ]; then DUR=18000; fi
+          echo "durasi bot: ${DUR}s"
+          export RUN_DURATION="$DUR"
+
+          # heartbeat Telegram berkala (default tiap 300 detik / 5 menit)
+          HB_SECS="${HEARTBEAT_SECONDS:-300}"
+          HB_STOP=/tmp/hb_stop_$$
+          rm -f "$HB_STOP"
+          (
+            while true; do
+              sleep "$HB_SECS"
+              [ -f "$HB_STOP" ] && break
+              python3 "$GITHUB_WORKSPACE/.github/notify.py" --heartbeat || true
+            done
+          ) &
+          HB_PID=$!
+          echo "heartbeat Telegram tiap ${HB_SECS}s (pid $HB_PID)"
+
+          cd buxy
+          timeout --kill-after=30 "$DUR" python3 -u buxy_auto.py 2>&1 | tee /tmp/bot.log
+          rc=${PIPESTATUS[0]}
+
+          touch "$HB_STOP"
+          kill "$HB_PID" 2>/dev/null
+          wait "$HB_PID" 2>/dev/null
+
+          echo "exit code: $rc"
+          # 124/137 = auto-stop tercapai lewat `timeout` -> BUKAN kegagalan
+          if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
+            echo "auto-stop tercapai — dianggap normal"
+            exit 0
+          fi
+          exit $rc
+
+      # Saldo sebelum/sesudah sesi dibaca dari log bot (login -> "saldo awal",
+      # ronde -> "saldo A -> B") lalu diformat untuk notifikasi notify.py.
+      - name: Ringkas saldo dari log
+        if: always()
+        continue-on-error: true
+        env:
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          try:
+              log = open("/tmp/bot.log", encoding="utf-8", errors="replace").read()
+          except OSError:
+              log = ""
+          before = None
+          m = re.search(r"saldo awal:\s*([\d.]+)", log)
+          if m:
+              before = float(m.group(1))
+          after = None
+          for m in re.finditer(r"saldo\s+([\d.]+)\s*->\s*([\d.]+)", log):
+              v = float(m.group(2))
+              if v > 0:            # baca DOM gagal saat DNS error menghasilkan 0.00
+                  after = v
+          if after is None:
+              after = before
+          out = {"faucetpay": os.environ.get("FAUCETPAY_EMAIL", "")}
+          if before is not None:
+              out["before"] = {"balances": {"USDT": before}}
+          if after is not None:
+              out["after"] = {"balances": {"USDT": after}}
+          with open("/tmp/buxy_balances.json", "w") as f:
+              json.dump(out, f)
+          print(f"saldo sesi: awal={before} akhir={after}")
+          PY
+
+      # Berjalan walau langkah sebelumnya gagal/dibatalkan.
+      # Gagal kirim notifikasi tidak pernah menjatuhkan job (continue-on-error).
+      - name: Notifikasi Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_NAME: Buxy
+          JOB_STATUS: ${{ steps.bot.outcome || job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_STARTED_AT: /tmp/run_started_at
+          NOTIFY_ON_SUCCESS: "true"
+          # saldo awal/akhir sesi + tujuan FaucetPay (notify.py)
+          BALANCES_FILE: /tmp/buxy_balances.json
+          FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
+          HEARTBEAT_LOG: /tmp/bot.log
+          HEARTBEAT_BALANCE: "0"
+        run: python3 .github/notify.py
+
+      # Pengganti cron: run event=schedule tidak pernah tercipta di repo ini.
+      # Run berdurasi penuh menjadwalkan run berikutnya sendiri (self-chain).
+      - name: Jadwalkan run berikutnya (self-chain)
+        if: always() && (inputs.run_seconds == '' || inputs.run_seconds == '0')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/schedule_next.py .github/workflows/buxy.yml

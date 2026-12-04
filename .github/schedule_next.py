@@ -44,7 +44,7 @@ STARTED_AT_FILE = os.environ.get("RUN_STARTED_AT", "/tmp/run_started_at")
 # --- chain_guard: jaga rantai semua bot tetap hidup ---
 BOT_WORKFLOWS = [w.strip() for w in os.environ.get(
     "CHAIN_BOTS",
-    "cryptofisher.yml, scrapper.yml, gingerfaucet.yml").split(",") if w.strip()]
+    "cryptofisher.yml, scrapper.yml, gingerfaucet.yml, buxy.yml").split(",") if w.strip()]
 DISABLE_FILE = os.environ.get("CHAIN_DISABLE_FILE", ".github/chain_disable.txt")
 STALE_SECONDS = int(os.environ.get("CHAIN_STALE_SECONDS", str(7 * 3600)) or
                     7 * 3600)

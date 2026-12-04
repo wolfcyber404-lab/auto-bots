@@ -4,3 +4,5 @@ __pycache__/
 *.pid
 .heartbeat
 /tmp/
+code.txt
+code.txt.used
