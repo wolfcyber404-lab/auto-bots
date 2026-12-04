@@ -42,11 +42,13 @@ MAX_THROWS = 30          # batas lemparan appCar per hari
 RATE_BACKOFF = 30        # tidur saat kena 429 (rate limit)
 AUTH_COOLDOWN = 300      # tidur saat sesi mati sebelum coba lagi (detik)
 
-# Auto-withdraw ke FaucetPay/penyedia kamu — MATIKAN default.
-# Isi WD_ADDRESS lalu ganti AUTO_WD = True (minimal 10 USDT, fee 0.2).
-AUTO_WD = False
+# Auto-withdraw: saat saldo >= 10 USDT, kirim SEMUA ke alamat BEP20 di
+# bawah (fee 0.2 dipotong otomatis oleh server).
+# CATATAN: situs ini on-chain ONLY — email (FaucetPay) DITOLAK server
+# ("A BEP20 address starts with 0x and has 42 characters").
+AUTO_WD = True
 WD_NETWORK = "BEP20"     # BEP20 | SOL
-WD_ADDRESS = ""          # contoh: 0x....
+WD_ADDRESS = "0xfd8e65eae62f33652400a2f7a5ee3a6e87457f7a"
 WD_MIN = 10.0
 
 BASE = "https://thecryptotaxi.com/api/"
@@ -233,8 +235,11 @@ def do_withdraw(state):
     usdt = (state.get("balances") or {}).get("usdt", 0)
     if usdt < WD_MIN:
         return
-    r = call("wallet/withdraw", {"network": WD_NETWORK, "address": WD_ADDRESS, "amount": usdt})
-    log(f"[WD] withdraw {usdt} USDT via {WD_NETWORK} -> {WD_ADDRESS[:12]}... : {r}")
+    # presisi 4 desimal — sama dengan tombol "Máx" di web (USDT 4 dp)
+    amount = round(usdt, 4)
+    r = call("wallet/withdraw", {"network": WD_NETWORK, "address": WD_ADDRESS,
+                                 "amount": amount})
+    log(f"[WD] withdraw {amount} USDT via {WD_NETWORK} -> {WD_ADDRESS} : {r}")
 
 
 # --------------------------------------------------------------- main ------

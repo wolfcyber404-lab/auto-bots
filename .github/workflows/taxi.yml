@@ -3,8 +3,8 @@
 # Otomatis: trips harian (10/hari), appCar (telur harian), FREE (iklan),
 # missions, referral bonus, dealer challenge.
 #
-# Auto-WD MATIKAN default (AUTO_WD=False di script): minimal 10 USDT +
-# alamat wallet belum diisi.
+# Auto-WD: aktif (AUTO_WD=True) — saat saldo >= 10 USDT kirim ke alamat
+# BEP20 di config script (situs on-chain only, email ditolak server).
 
 name: CryptoTaxi
 
