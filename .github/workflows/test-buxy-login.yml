@@ -50,6 +50,7 @@ jobs:
         env:
           BUXY_EMAIL: ${{ secrets.BUXY_EMAIL }}
           BUXY_PASSWORD: ${{ secrets.BUXY_PASSWORD }}
+          BUXY_COOKIES: ${{ secrets.BUXY_COOKIES }}
         run: |
           cd buxy
           timeout --kill-after=30 240 python3 -u diag_login.py 2>&1 | tee /tmp/diag.log

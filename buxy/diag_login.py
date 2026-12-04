@@ -61,14 +61,53 @@ def dump(pg, tag):
         print("elemen error err:", e, flush=True)
 
 
+def try_cookies(pg, ctx):
+    """Jalur cookie: muat BUXY_COOKIES (storage_state) lalu cek login.
+
+    Tujuan: melewati Turnstile sama sekali di GitHub (IP datacenter tidak
+    bisa menyelesaikan challenge). Return True kalau sudah login.
+    """
+    raw = os.environ.get("BUXY_COOKIES", "").strip()
+    if not raw:
+        print("BUXY_COOKIES tidak diset — lewati jalur cookie", flush=True)
+        return False
+    try:
+        data = json.loads(raw)
+        cookies = data.get("cookies") if isinstance(data, dict) else data
+        ctx.add_cookies(cookies)
+        print(f"cookie dimuat: {len(cookies)} buah", flush=True)
+    except Exception as e:
+        print("muat cookie gagal:", e, flush=True)
+        return False
+    try:
+        pg.goto("https://buxy.top/", wait_until="domcontentloaded",
+                timeout=60000)
+        pg.wait_for_timeout(4000)
+        ok = B.is_logged_in(pg)
+        print(f"COOKIE LOGIN: {'SUKSES' if ok else 'GAGAL'} url={pg.url}",
+              flush=True)
+        if not ok:
+            pg.goto("https://buxy.top/channels", wait_until="domcontentloaded",
+                    timeout=45000)
+            pg.wait_for_timeout(3500)
+            ok = B.is_logged_in(pg)
+            print(f"COOKIE LOGIN (/channels): "
+                  f"{'SUKSES' if ok else 'GAGAL'}", flush=True)
+    except Exception as e:
+        print("cek cookie login gagal:", e, flush=True)
+        return False
+    return ok
+
+
 def try_widget_click(pg):
     """Klik checkbox Turnstile seakurat mungkin. Return jumlah klik.
 
-    Pelajaran v2: bounding_box('.captcha_ts') bisa jatuh di (0,24) — klik di
-    situ MELESET ke pinggir halaman dan menutup modal (click-outside).
-    v3: pakai bounding box IFRAME widget asli (locator iframe tembus shadow
-    DOM), dengan fallback force-click di dalam frame.
+    Pelajaran v2: bounding_box('.captcha_ts') pertama jatuh di (0,0) 40x108
+    (elemen non-visibel) — klik di situ MELESET & menutup modal.
+    v4: pakai container .captcha_ts yang terlihat di modal (lebar & x>=150),
+    fallback koordinat hasil analisis screenshot (610,490), lalu force-click.
     """
+    n = 0
     # modal login harus terbuka dulu
     try:
         login_vis = pg.locator("#login").is_visible()
@@ -87,34 +126,30 @@ def try_widget_click(pg):
             print("reopen err:", e, flush=True)
             return 0
 
+    # semua elemen .captcha_ts (bisa lebih dari satu — aktif ada di modal)
+    boxes = []
     try:
-        cb = pg.locator(".captcha_ts").first.bounding_box()
-        print(f"   .captcha_ts box={cb}", flush=True)
+        n_all = pg.locator(".captcha_ts").count()
+        for k in range(n_all):
+            b = pg.locator(".captcha_ts").nth(k).bounding_box()
+            print(f"   captcha_ts[{k}] box={b}", flush=True)
+            boxes.append(b)
     except Exception as e:
-        print("   .captcha_ts box err:", e, flush=True)
+        print("   captcha_ts scan err:", e, flush=True)
 
-    n = 0
-    try:
-        frames = pg.locator("iframe")
-        cnt = frames.count()
-        for k in range(cnt):
-            loc = frames.nth(k)
-            b, src = None, ""
-            try:
-                b = loc.bounding_box()
-                src = (loc.get_attribute("src") or "")[:70]
-            except Exception:
-                pass
-            print(f"   iframe[{k}] box={b} src={src}", flush=True)
-            if b and b["width"] > 100 and b["height"] > 30:
-                cx, cy = b["x"] + 30, b["y"] + b["height"] / 2
-                pg.mouse.click(cx, cy)
-                print(f">>> klik widget-iframe di ({cx:.0f},{cy:.0f})",
-                      flush=True)
-                n += 1
-                break
-    except Exception as e:
-        print("scan iframe err:", e, flush=True)
+    # target klik: container widget yang terlihat di modal (lebar & di kanan);
+    # kalau tidak ada, pakai koordinat hasil analisis screenshot (610,490)
+    target = None
+    for b in boxes:
+        if b and b["width"] >= 120 and b["x"] >= 150:
+            target = (b["x"] + 30, b["y"] + b["height"] / 2)
+            break
+    if target is None:
+        target = (610, 490)     # posisi checkbox "I'm not a robot" (screenshot)
+    pg.mouse.click(*target)
+    print(f">>> klik checkbox di ({target[0]:.0f},{target[1]:.0f})",
+          flush=True)
+    n += 1
 
     if n == 0:      # fallback: klik paksa di dalam frame Turnstile
         try:
@@ -140,6 +175,20 @@ def main():
     with sync_playwright() as p:
         br, ctx = B.launch_browser(p)
         pg = ctx.new_page()
+
+        # --- jalur utama: cookie sesi (lewati Turnstile) ---
+        if try_cookies(pg, ctx):
+            dump(pg, "cookie login OK")
+            try:
+                pg.screenshot(path="/tmp/turnstile_diag.png", full_page=True)
+                print("screenshot: /tmp/turnstile_diag.png", flush=True)
+            except Exception as e:
+                print("screenshot err:", e, flush=True)
+            br.close()
+            print("== diagnostic selesai: COOKIES OK ==", flush=True)
+            return 0
+        print("== jalur cookie gagal/tidak ada — lanjut Turnstile ==",
+              flush=True)
 
         # tangkap console error + request gagal (widget script diblokir?)
         pg.on("console", lambda m: (
