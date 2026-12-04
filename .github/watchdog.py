@@ -96,10 +96,32 @@ def fmt_age(h):
     return s + "j" if h >= 1 else "%dm" % int(h * 60)
 
 
+def env_status():
+    """Boolean saja — TIDAK PERNAH mencetak nilai rahasia."""
+    return "GH_PAT=%s | TG_TOKEN=%s | TG_CHAT_ID=%s" % tuple(
+        "ada" if v else "KOSONG" for v in (GH_PAT, TG_TOKEN, TG_CHAT_ID))
+
+
 def main():
-    if not GH_PAT:
-        raise SystemExit("GH_PAT kosong — isi Environment Variables CircleCI")
     dry = os.environ.get("WATCHDOG_DRY") == "1"
+    intro = os.environ.get("WATCHDOG_INTRO", "").lower() == "true"
+    status = env_status()
+    print("diagnosa env: " + status)
+
+    # Rahasia belum terisi: laporkan dulu ke Telegram (kalau TG sudah ada)
+    # supaya kegagalan ini terlihat tanpa harus membuka log CircleCI.
+    if not GH_PAT:
+        if TG_TOKEN and TG_CHAT_ID and not dry:
+            try:
+                tg("⚠️ Watchdog CircleCI belum bisa jalan\n"
+                   "Variabel: %s\n"
+                   "Isi di Project Settings -> Environment Variables: "
+                   "GH_PAT, TG_TOKEN, TG_CHAT_ID." % status)
+                print("TG> diagnosa kekurangan variabel terkirim")
+            except Exception as e:
+                print("kirim TG gagal: %s" % str(e)[:80])
+        raise SystemExit("GH_PAT kosong — isi Environment Variables CircleCI")
+
     disabled = read_disabled()
     healthy, fixed, skipped, errors = [], [], [], []
 
@@ -172,13 +194,13 @@ def main():
 
     # ---------- pesan Telegram ----------
     msgs = []
-    intro = os.environ.get("WATCHDOG_INTRO", "").lower() == "true"
     if intro:
         msgs.append(
             "🟢 Watchdog CircleCI AKTIF — memantau %s\n"
             "Ambang basi: %g jam | jadwal: cron 23 */4 * * * UTC\n"
-            "Peran: cadangan LUAR GitHub (self-chain + chain_guard)"
-            % (", ".join(w[:-4] for w in BOTS), STALE_HOURS))
+            "Peran: cadangan LUAR GitHub (self-chain + chain_guard)\n"
+            "Variabel: %s"
+            % (", ".join(w[:-4] for w in BOTS), STALE_HOURS, status))
     if fixed:
         msgs.append("\n\n".join(fixed))
     if errors:
