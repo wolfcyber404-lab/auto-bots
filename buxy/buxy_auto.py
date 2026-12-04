@@ -63,6 +63,11 @@ PAY_SYST_NAME = "FaucetPay"
 AUTO_PAYOUT = os.environ.get("BUXY_PAYOUT", "1").strip().lower() not in (
     "0", "false", "no")
 
+# Cookie sesi (storage_state JSON) — diisi Secret BUXY_COOKIES dari bot
+# lokal. Dipakai PERTAMA kali supaya runner tidak perlu menyelesaikan
+# Turnstile (IP datacenter GitHub tidak bisa menyelesaikan challenge).
+BUXY_COOKIES = os.environ.get("BUXY_COOKIES", "").strip()
+
 CHANNEL_PAGES = [               # halaman yang dipindai mencari iklan surfing
     "/earn-money-here",
     "/freeearning",
@@ -172,7 +177,38 @@ def solve_turnstile(pg, timeout=150):
     return None
 
 
+def try_saved_cookies(pg):
+    """Jalur cookie: muat BUXY_COOKIES (storage_state) lalu cek login.
+
+    Return True kalau sudah login — Turnstile dilewati sama sekali.
+    Dipakai karena IP datacenter GitHub tidak bisa menyelesaikan challenge
+    Turnstile (host brunhild.challenges.cloudflare.com IPv6-only + widget
+    tidak mau menyelesaikan challenge dari IP tersebut).
+    """
+    if not BUXY_COOKIES:
+        return False
+    try:
+        data = json.loads(BUXY_COOKIES)
+        cookies = data.get("cookies") if isinstance(data, dict) else data
+        if not cookies:
+            return False
+        pg.context.add_cookies(cookies)
+        pg.goto("https://buxy.top/channels", wait_until="domcontentloaded",
+                timeout=45000)
+        pg.wait_for_timeout(3500)
+        if is_logged_in(pg):
+            log.info("Login sukses via cookie tersimpan (%d cookie)",
+                     len(cookies))
+            return True
+        log.info("cookie tersimpan tidak berlaku — lanjut Turnstile")
+    except Exception as e:
+        log.warning("muat cookie gagal: %s", e)
+    return False
+
+
 def login(pg):
+    if try_saved_cookies(pg):
+        return True
     log.info("Login %s ...", EMAIL)
     pg.goto("https://buxy.top/", wait_until="domcontentloaded", timeout=60000)
     pg.wait_for_timeout(3000)
