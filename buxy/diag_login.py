@@ -81,6 +81,17 @@ def main():
             if "cloudflare" in r.url or "challenges" in r.url else None))
 
         print("== buka buxy.top ==", flush=True)
+        # probe DNS: brunhild harus punya A record (diperbaiki via /etc/hosts
+        # di workflow — hostname itu IPv6-only, runner GitHub IPv4-only)
+        import socket
+        for h in ("brunhild.challenges.cloudflare.com",
+                  "challenges.cloudflare.com"):
+            try:
+                ip = socket.getaddrinfo(h, 443, socket.AF_INET)[0][4][0]
+                print(f"DNS {h} -> {ip} (IPv4 OK)", flush=True)
+            except Exception as e:
+                print(f"DNS {h} IPv4: GAGAL — {e}", flush=True)
+
         pg.goto("https://buxy.top/", wait_until="domcontentloaded",
                 timeout=60000)
         pg.wait_for_timeout(3000)
@@ -106,23 +117,25 @@ def main():
             print(f"[{i * 5:3d}s] token={tok!r} url={pg.url}", flush=True)
             if tok or "/channels" in pg.url:
                 break
-            # detik ke-10: SATU kali klik checkbox, lalu biarkan
-            if i == 2 and not clicked:
-                dump(pg, "sebelum klik checkbox")
+            # detik ke-10 & ke-30: klik checkbox (mouse mentah di koordinat
+            # halaman — locator.click ke frame body selalu timeout karena
+            # body iframe Turnstile tidak "actionable")
+            if i in (2, 6):
+                if i == 2:
+                    dump(pg, "sebelum klik checkbox")
                 try:
-                    for f in pg.frames:
-                        if "challenges.cloudflare.com" in (f.url or ""):
-                            f.locator("body").click(
-                                position={"x": 30, "y": 30}, timeout=3000)
-                            print(">>> 1x klik checkbox dikirim (dibiarkan)",
-                                  flush=True)
-                            clicked = True
-                            break
+                    box = pg.locator(".captcha_ts").bounding_box()
+                    if box:
+                        cx, cy = box["x"] + 30, box["y"] + box["height"] / 2
+                        pg.mouse.click(cx, cy)
+                        print(f">>> klik mentah checkbox di "
+                              f"({cx:.0f},{cy:.0f})", flush=True)
+                        clicked = True
                     else:
-                        print(">>> TIDAK ada frame challenges.cloudflare.com",
+                        print(">>> .captcha_ts tidak ada bounding box",
                               flush=True)
                 except Exception as e:
-                    print("klik err:", e, flush=True)
+                    print("klik mentah err:", e, flush=True)
             if i in (6, 10, 14):
                 dump(pg, f"observasi {i * 5}s")
 

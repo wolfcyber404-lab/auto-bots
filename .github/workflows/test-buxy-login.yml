@@ -32,6 +32,20 @@ jobs:
           python -m playwright install --with-deps chromium
           command -v Xvfb >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
 
+      # brunhild.challenges.cloudflare.com (host eksekusi challenge Turnstile)
+      # hanya punya AAAA (IPv6) — runner GitHub IPv4-only -> ERR_NAME_NOT_RESOLVED
+      # -> widget tidak pernah selesai. Perbaiki: arahkan ke IP IPv4 Cloudflare
+      # (SNI/Host tetap hostname aslinya, TLS valid — teruji lokal HTTP 404/OK).
+      - name: Perbaiki DNS Turnstile (brunhild IPv6-only)
+        run: |
+          IP=$(python3 -c "import socket; print(socket.getaddrinfo('challenges.cloudflare.com',443,socket.AF_INET)[0][4][0])")
+          echo "IP IPv4 Cloudflare: $IP"
+          grep -q "brunhild.challenges.cloudflare.com" /etc/hosts || \
+            echo "$IP brunhild.challenges.cloudflare.com" | sudo tee -a /etc/hosts
+          getent hosts brunhild.challenges.cloudflare.com
+          curl -sS -o /dev/null -w "brunhild via /etc/hosts: HTTP %{http_code}\n" \
+            --max-time 10 "https://brunhild.challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/i/probe" || true
+
       - name: Diagnostic login (Turnstile)
         env:
           BUXY_EMAIL: ${{ secrets.BUXY_EMAIL }}
