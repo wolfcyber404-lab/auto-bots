@@ -46,9 +46,11 @@ AUTH_COOLDOWN = 300      # tidur saat sesi mati sebelum coba lagi (detik)
 # bawah (fee 0.2 dipotong otomatis oleh server).
 # CATATAN: situs ini on-chain ONLY — email (FaucetPay) DITOLAK server
 # ("A BEP20 address starts with 0x and has 42 characters").
-AUTO_WD = True
+# DIMATIKAN lagi: alamat 0xfd8e... dikonfirmasi BUKAN milik user —
+# tunggu alamat yang benar sebelum menyalakan.
+AUTO_WD = False
 WD_NETWORK = "BEP20"     # BEP20 | SOL
-WD_ADDRESS = "0xfd8e65eae62f33652400a2f7a5ee3a6e87457f7a"
+WD_ADDRESS = ""          # isi alamat BEP20 yang BENAR milik user
 WD_MIN = 10.0
 
 BASE = "https://thecryptotaxi.com/api/"
