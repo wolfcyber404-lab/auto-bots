@@ -1,0 +1,54 @@
+# Test login buxy.top dari runner GitHub — diagnostic Turnstile.
+# Hanya workflow_dispatch (tanpa cron, tanpa self-chain).
+# Output: log langkah + screenshot widget (artifact).
+
+name: Test Buxy Login
+
+on:
+  workflow_dispatch:
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Cache browser supaya install cepat (key sama dengan buxy.yml)
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('**/buxy_auto.py') }}
+
+      - name: Install dependensi
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          command -v Xvfb >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
+
+      - name: Diagnostic login (Turnstile)
+        env:
+          BUXY_EMAIL: ${{ secrets.BUXY_EMAIL }}
+          BUXY_PASSWORD: ${{ secrets.BUXY_PASSWORD }}
+        run: |
+          cd buxy
+          timeout --kill-after=30 240 python3 -u diag_login.py 2>&1 | tee /tmp/diag.log
+          rc=${PIPESTATUS[0]}
+          echo "exit code: $rc"
+          exit 0
+
+      - name: Upload screenshot + log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: turnstile-diag
+          path: |
+            /tmp/turnstile_diag.png
+            /tmp/diag.log
+          if-no-files-found: warn
