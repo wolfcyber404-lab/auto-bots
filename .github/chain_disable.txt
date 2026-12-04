@@ -8,3 +8,6 @@
 # cryptofisher.yml
 #
 # Saat ini: tidak ada yang dimatikan (semua bot jalan 24/7).
+
+# Sementara: Turnstile tidak lolos dari IP GitHub (diagnostic dulu)
+buxy.yml
