@@ -283,6 +283,198 @@ def _gemini_call(text, img_b64, logfn, parse, tag="gemini", tokens=400,
     return None
 
 
+# ===========================================================================
+# Rantai fallback solver BERBAYAR (dipakai saat Gemini 429 / challenge habis):
+#   AnySolver -> multibot.in -> gagal.
+# Halaman login membaca document.querySelector('[name="h-captcha-response"]')
+# saat submit -> token dari solver cukup disuntik ke textarea itu.
+# ===========================================================================
+ANYSOLVER_KEY = os.environ.get("ANYSOLVER_KEY", "").strip()
+MULTIBOT_KEY = os.environ.get("MULTIBOT_KEY", "").strip()
+HCAPTCHA_SITEKEY = "b6fc55b6-7668-4a7c-be36-58644d3c5c52"
+_EXT_STATE = {"tried": False}
+
+
+def _http_json(url, payload=None, data=None, headers=None, timeout=30):
+    """POST JSON (payload) atau form (data) -> dict. urllib saja (tanpa
+    requests) supaya jalan di CI tanpa dependensi tambahan."""
+    import urllib.request
+    import urllib.parse
+    hdr = {"User-Agent": UA, "Accept": "application/json"}
+    if headers:
+        hdr.update(headers)
+    body = None
+    if payload is not None:
+        body = json.dumps(payload).encode()
+        hdr["Content-Type"] = "application/json"
+    elif data is not None:
+        body = urllib.parse.urlencode(data).encode()
+        hdr["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=body, headers=hdr)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", "replace")
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {"_raw": raw[:300]}
+
+
+def _multipart(fields):
+    """Bangun body multipart/form-data (untuk in.php multibot)."""
+    import uuid
+    b = "----cf" + uuid.uuid4().hex
+    parts = []
+    for k, v in fields.items():
+        parts.append(("--%s\r\nContent-Disposition: form-data; "
+                      "name=\"%s\"\r\n\r\n%s\r\n" % (b, k, v)).encode())
+    parts.append(("--%s--\r\n" % b).encode())
+    return b"".join(parts), "multipart/form-data; boundary=%s" % b
+
+
+def _anysolver_solve(logfn):
+    """AnySolver PopularCaptchaTokenProxyLess -> token atau None."""
+    if not ANYSOLVER_KEY:
+        logfn("anysolver: key kosong — lewati")
+        return None
+    logfn("anysolver: kirim task hCaptcha (proxyless)...")
+    try:
+        r = _http_json("https://api.anysolver.com/createTask", payload={
+            "clientKey": ANYSOLVER_KEY,
+            "task": {"type": "PopularCaptchaTokenProxyLess",
+                     "websiteURL": BASE + "/",
+                     "websiteKey": HCAPTCHA_SITEKEY,
+                     "userAgent": UA},
+        })
+    except Exception as e:
+        logfn(f"anysolver createTask gagal: {str(e)[:160]}")
+        return None
+    if r.get("errorId") or not r.get("taskId"):
+        logfn(f"anysolver createTask ditolak: {str(r)[:200]}")
+        return None
+    tid = r["taskId"]
+    logfn(f"anysolver task {tid} — polling...")
+    for _ in range(60):            # maks ~120 detik
+        time.sleep(2)
+        try:
+            r = _http_json("https://api.anysolver.com/getTaskResult",
+                           payload={"clientKey": ANYSOLVER_KEY, "taskId": tid})
+        except Exception as e:
+            logfn(f"anysolver poll gagal: {str(e)[:120]}")
+            continue
+        st = str(r.get("status", "")).lower()
+        if st == "ready":
+            sol = r.get("solution") or {}
+            tok = (sol.get("token") or sol.get("gRecaptchaResponse")
+                   or sol.get("hcaptchaResponse") or "")
+            if tok:
+                logfn(f"anysolver SELESAI ({len(tok)} char)")
+                return tok
+            logfn(f"anysolver ready tapi token kosong: {str(sol)[:160]}")
+            return None
+        if st == "failed" or r.get("errorId"):
+            logfn(f"anysolver gagal: {str(r)[:200]}")
+            return None
+    logfn("anysolver timeout 120s")
+    return None
+
+
+def _multibot_solve(logfn):
+    """multibot.in in.php/res.php (metode hcaptcha) -> token atau None."""
+    if not MULTIBOT_KEY:
+        logfn("multibot: key kosong — lewati")
+        return None
+    import urllib.request
+    import uuid
+    logfn("multibot: kirim task hCaptcha...")
+    fields = {"key": MULTIBOT_KEY, "method": "hcaptcha",
+              "sitekey": HCAPTCHA_SITEKEY, "pageurl": BASE + "/",
+              "json": "1", "userAgent": UA}
+    body, ctype = _multipart(fields)
+    req = urllib.request.Request(
+        "https://api.multibot.in/in.php", data=body,
+        headers={"Content-Type": ctype, "User-Agent": UA,
+                 "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            r = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as e:
+        logfn(f"multibot in.php gagal: {str(e)[:160]}")
+        return None
+    if str(r.get("status")) != "1":
+        logfn(f"multibot in.php ditolak: {str(r)[:200]}")
+        return None
+    tid = str(r.get("request", ""))
+    logfn(f"multibot task {tid} — polling...")
+    for _ in range(60):            # maks ~120 detik
+        time.sleep(2)
+        try:
+            r = _http_json("https://api.multibot.in/res.php", data={
+                "key": MULTIBOT_KEY, "action": "get", "id": tid, "json": "1"})
+        except Exception as e:
+            logfn(f"multibot poll gagal: {str(e)[:120]}")
+            continue
+        if str(r.get("status")) == "1":
+            tok = str(r.get("request", ""))
+            if tok and not tok.startswith("ERROR"):
+                logfn(f"multibot SELESAI ({len(tok)} char)")
+                return tok
+            logfn(f"multibot result aneh: {tok[:160]}")
+            return None
+        reqst = str(r.get("request", ""))
+        if reqst and reqst not in ("CAPCHA_NOT_READY", "NOT_READY"):
+            logfn(f"multibot gagal: {reqst[:160]}")
+            return None
+    logfn("multibot timeout 120s")
+    return None
+
+
+def _inject_token(page, token):
+    """Suntik token ke textarea [name=h-captcha-response] yang dibaca
+    handleAuth() saat submit -> bool."""
+    try:
+        val = page.evaluate(
+            """(tok) => {
+              let el = document.querySelector('[name="h-captcha-response"]');
+              if (!el) {
+                el = document.createElement('textarea');
+                el.name = 'h-captcha-response';
+                el.style.display = 'none';
+                document.body.appendChild(el);
+              }
+              el.value = tok;
+              el.dispatchEvent(new Event('input', {bubbles: true}));
+              el.dispatchEvent(new Event('change', {bubbles: true}));
+              return el.value;
+            }""", token)
+        return val == token
+    except Exception as e:
+        log(f"suntik token gagal: {str(e)[:150]}")
+        return False
+
+
+def _external_solve(page):
+    """Rantai berbayar: AnySolver -> multibot. Dipanggil SEKALI per sesi
+    (state) supaya gagal berulang tak membakar saldo. -> bool."""
+    if _EXT_STATE["tried"]:
+        return False
+    _EXT_STATE["tried"] = True
+    log("fallback berbayar aktif (Gemini habis) -> anysolver -> multibot")
+    for name, fn in (("anysolver", _anysolver_solve),
+                     ("multibot", _multibot_solve)):
+        try:
+            tok = fn(log)
+        except Exception as e:
+            log(f"{name} error tak terduga: {type(e).__name__}: {e}")
+            tok = None
+        if tok:
+            if _inject_token(page, tok):
+                log(f"token {name} terpasang — lanjut submit")
+                return True
+            log(f"token {name} ada tapi gagal disuntik")
+    log("semua solver berbayar gagal")
+    return False
+
+
 def _mark_overlay(img_b64, marks, mode):
     """Gambar penanda bernomor di atas kandidat (untuk verifikasi).
 
@@ -967,11 +1159,13 @@ def solve_captcha(page, timeout=500):
     MAX_CHALLENGES = 18
     while time.time() < deadline:
         # kuota Gemini harian habis -> solve tak mungkin lagi; berhenti
-        # cepat supaya attempt ulang berikutnya dapat sisa waktu penuh
-        # (dan workflow tak membakar 500s sia-sia)
+        # cepat supaya attempt ulang berikutnya dapat sisa waktu penuh.
+        # TAPI coba dulu rantai berbayar: anysolver -> multibot.
         if _Q429["n"] >= Q429_GIVE_UP:
-            log(f"kuota Gemini habis ({_Q429['n']}x429) — "
-                 "solve dihentikan, coba lagi setelah kuota reset")
+            log(f"kuota Gemini habis ({_Q429['n']}x429) -> fallback berbayar")
+            if _external_solve(page):
+                return True
+            log("fallback berbayar gagal — solve dihentikan")
             return False
         # token sudah ada?
         val = page.evaluate(
@@ -1004,7 +1198,10 @@ def solve_captcha(page, timeout=500):
                         clicked = False  # checkbox diklik ulang sesudah verify
                     continue
                 else:
-                    log(f"challenge melebihi {MAX_CHALLENGES} percobaan")
+                    log(f"challenge melebihi {MAX_CHALLENGES} percobaan"
+                        " -> fallback berbayar")
+                    if _external_solve(page):
+                        return True
                     return False
         except Exception:
             pass
@@ -1023,7 +1220,9 @@ def solve_captcha(page, timeout=500):
             except Exception as e:
                 log(f"klik checkbox: {str(e)[:100]}")
         time.sleep(1)
-    log(f"token hCaptcha tidak terbit dalam {timeout}s")
+    log(f"token hCaptcha tidak terbit dalam {timeout}s -> fallback berbayar")
+    if _external_solve(page):
+        return True
     return False
 
 

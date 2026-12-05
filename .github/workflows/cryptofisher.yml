@@ -67,6 +67,8 @@ jobs:
           CF_EMAIL: ${{ secrets.CF_EMAIL }}
           CF_PASSWORD: ${{ secrets.CF_PASSWORD }}
           GEMINI_API_KEY: ${{ secrets.GINGER_GEMINI_API_KEY }}
+          ANYSOLVER_KEY: ${{ secrets.ANYSOLVER_KEY }}
+          MULTIBOT_KEY: ${{ secrets.MULTIBOT_KEY }}
           FAUCETPAY_EMAIL: ${{ secrets.FAUCETPAY_EMAIL }}
         run: |
           python - <<'PY'
