@@ -7,7 +7,8 @@ version: 2.1
 # kalau GitHub-nya sendiri bermasalah. Watchdog ini berjana di
 # LUAR GitHub sehingga masih bisa mendeteksi & dispatch ulang.
 #
-# Dipantau (6 bot): cryptofisher, scrapper, gingerfaucet, buxy, taxi, catraid.
+# Dipantau (5 bot): scrapper, gingerfaucet, buxy, taxi, catraid.
+#   (cryptofisher dihapus 05 Des — pindah ke PC APOTIK, bukan GitHub.)
 #
 # Cara pakai (SUDAH TERPASANG — jangan diubah sembarangan):
 #   1. Environment Variables (Project Settings -> Environment Variables):
@@ -44,7 +45,7 @@ jobs:
     steps:
       - checkout
       - run:
-          name: Cek 6 bot GitHub Actions — dispatch ulang bila mati
+          name: Cek 5 bot GitHub Actions — dispatch ulang bila mati
           command: python3 .github/watchdog.py
           environment:
             WATCHDOG_INTRO: << parameters.intro >>

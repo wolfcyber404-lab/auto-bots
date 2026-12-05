@@ -33,7 +33,9 @@ import urllib.request
 from datetime import datetime, timezone
 
 REPO = "wolfcyber404-lab/auto-bots"
-BOTS = ["cryptofisher.yml", "scrapper.yml", "gingerfaucet.yml",
+# catatan 05 Des: cryptofisher.yml DIHAPUS dari pantauan — bot itu sudah
+# dipindah ke PC APOTIK (Task Scheduler CryptoFisher-PC), bukan GitHub.
+BOTS = ["scrapper.yml", "gingerfaucet.yml",
         "buxy.yml", "taxi.yml", "catraid.yml"]
 DISABLE_FILE = ".github/chain_disable.txt"
 STALE_HOURS = float(os.environ.get("STALE_HOURS", "9"))
