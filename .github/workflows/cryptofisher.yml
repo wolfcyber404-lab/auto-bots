@@ -23,7 +23,29 @@ permissions:
   actions: write # self-chain (cron repo mati)
 
 jobs:
+  # Jaga: cron 'schedule' TIDAK bisa diblokir chain_disable.txt (self-chain
+  # dan guard saja). Karena itu run dicek di sini dulu — kalau
+  # cryptofisher.yml tercantum di .github/chain_disable.txt (migrasi ke PC
+  # APOTIK), seluruh sesi dilewati tanpa memakai menit sama sekali.
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          if grep -qE '^[[:space:]]*cryptofisher\.yml' .github/chain_disable.txt; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "cryptofisher DIMATIKAN via chain_disable.txt (migrasi ke PC) -> lewati"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
   run:
+    needs: guard
+    if: needs.guard.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 340 # batas keras 5j40m
 
