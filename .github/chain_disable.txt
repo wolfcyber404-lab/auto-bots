@@ -5,6 +5,10 @@
 #   2. chain_guard — bot LAIN tidak akan menyalakannya kembali
 #
 # Satu nama file per baris; '#' = komentar. Contoh:
-# cryptofisher.yml
+# gingerfaucet.yml
 #
-# Saat ini: tidak ada yang dimatikan (semua bot jalan 24/7).
+# Saat ini:
+#   cryptofisher.yml — cookie PHPSESSID kedaluwarsa + kuota Gemini habis (429),
+#                      auto-login tak bisa pecahkan hCaptcha. Menunggu cookie
+#                      segar di secret CRYPTOFISHER_COOKIE. (05 Des 2026)
+cryptofisher.yml
