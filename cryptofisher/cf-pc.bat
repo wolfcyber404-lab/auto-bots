@@ -22,7 +22,7 @@ set "BOT_NAME=CryptoFisher"
 set "NOTIFY_ON_SUCCESS=true"
 set "CF_BANNED_FILE=%TEMP%\cf_banned.txt"
 set "CF_ENV_FILE=%USERPROFILE%\.secrets\cryptofisher.env"
-if not defined RUN_DURATION set "RUN_DURATION=19500"
+if not defined RUN_DURATION set "RUN_DURATION=17400"
 
 if not exist "%CF_ENV_FILE%" (
     echo [%date% %time%] file env tidak ada: %CF_ENV_FILE%
