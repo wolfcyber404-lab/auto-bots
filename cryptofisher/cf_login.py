@@ -1315,8 +1315,26 @@ def main():
                 browser.close()
                 return 1
 
-            # submit
-            page.click("#authSubmitBtn", timeout=10000)
+            # submit — tombol kadang tertutup/ter-disable sehingga klik Playwright
+            # timeout (terukur 6 Des 04:15) -> fallback: Enter + JS click
+            submitted = False
+            for how in ("click", "enter", "js"):
+                try:
+                    if how == "click":
+                        page.click("#authSubmitBtn", timeout=8000)
+                    elif how == "enter":
+                        page.press("#authPassword", "Enter", timeout=8000)
+                    else:
+                        page.eval_on_selector(
+                            "#authSubmitBtn", "b => b.click()")
+                    submitted = True
+                    break
+                except Exception as e:
+                    log(f"submit via {how} gagal: {str(e)[:90]}")
+            if not submitted:
+                log("semua cara submit gagal")
+                browser.close()
+                return 1
             # server: success -> location.reload()
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=20000)
