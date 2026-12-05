@@ -1281,9 +1281,32 @@ def main():
         page = ctx.new_page()
         try:
             page.goto(BASE + "/", wait_until="domcontentloaded", timeout=60000)
-            # buka modal Sign In
-            page.click("button:has-text('Sign In')", timeout=20000)
-            page.wait_for_selector("#authEmail", timeout=10000)
+            # buka modal Sign In — halaman kadang lambat render (20 dtk tidak
+            # cukup, terukur 6 Des 03:57) -> coba beberapa selector + reload
+            sign_in = ["button:has-text('Sign In')",
+                       "a:has-text('Sign In')",
+                       "text=Sign In"]
+            opened = False
+            for attempt in range(2):
+                for sel in sign_in:
+                    try:
+                        loc = page.locator(sel).first
+                        if loc.count() and loc.is_visible(timeout=3000):
+                            loc.click(timeout=10000)
+                            opened = True
+                            break
+                    except Exception:
+                        continue
+                if opened:
+                    break
+                log(f"tombol Sign In belum ada (percobaan {attempt + 1}/2) -> reload")
+                page.reload(wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(4000)
+            if not opened:
+                log("tombol Sign In tidak ditemukan setelah reload")
+                browser.close()
+                return 1
+            page.wait_for_selector("#authEmail", timeout=15000)
             page.fill("#authEmail", EMAIL)
             page.fill("#authPassword", PASSWORD)
             log("form login terisi")
