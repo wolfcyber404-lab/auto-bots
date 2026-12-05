@@ -9,6 +9,10 @@ rem  Format: satu KEY=VALUE per baris, '#' = komentar.
 rem =========================================================================
 setlocal
 
+rem PYTHONUTF8 wajib: tanpa ini console Windows (cp1252) crash saat bot
+rem mencetak emoji (🪙 dsb) — terukur 5 Des 2026, sesi mati di menit ke-5.
+set PYTHONUTF8=1
+
 set "HERE=%~dp0"
 set "REPO=%HERE%..\.."
 
