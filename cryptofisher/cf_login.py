@@ -1282,27 +1282,34 @@ def main():
         try:
             page.goto(BASE + "/", wait_until="domcontentloaded", timeout=60000)
             # buka modal Sign In — halaman kadang lambat render (20 dtk tidak
-            # cukup, terukur 6 Des 03:57) -> coba beberapa selector + reload
+            # cukup, terukur 6 Des 03:57) -> tunggu selector benar-benar
+            # muncul (count() instan = tidak menunggu) + reload kalau gagal
             sign_in = ["button:has-text('Sign In')",
                        "a:has-text('Sign In')",
                        "text=Sign In"]
             opened = False
-            for attempt in range(2):
+            for attempt in range(3):
                 for sel in sign_in:
                     try:
-                        loc = page.locator(sel).first
-                        if loc.count() and loc.is_visible(timeout=3000):
-                            loc.click(timeout=10000)
-                            opened = True
-                            break
+                        page.wait_for_selector(sel, state="visible",
+                                               timeout=8000)
+                        page.click(sel, timeout=8000)
+                        opened = True
+                        break
                     except Exception:
                         continue
                 if opened:
                     break
-                log(f"tombol Sign In belum ada (percobaan {attempt + 1}/2) -> reload")
+                log(f"tombol Sign In belum ada (percobaan {attempt + 1}/3) -> reload")
                 page.reload(wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_timeout(4000)
+                page.wait_for_timeout(3000)
             if not opened:
+                # jejak: halaman seperti apa yang sebenarnya dimuat
+                try:
+                    txt = page.locator("body").inner_text(timeout=5000)[:300]
+                    log("isi halaman: %s" % txt.replace("\n", " / "))
+                except Exception:
+                    pass
                 log("tombol Sign In tidak ditemukan setelah reload")
                 browser.close()
                 return 1
