@@ -7,8 +7,7 @@
 # Satu nama file per baris; '#' = komentar. Contoh:
 # gingerfaucet.yml
 #
-# Saat ini:
-#   cryptofisher.yml — cookie PHPSESSID kedaluwarsa + kuota Gemini habis (429),
-#                      auto-login tak bisa pecahkan hCaptcha. Menunggu cookie
-#                      segar di secret CRYPTOFISHER_COOKIE. (05 Des 2026)
-cryptofisher.yml
+# Saat ini: tidak ada yang dimatikan.
+#   (catatan 05 Des: cryptofisher sempat dimatikan karena cookie expired +
+#    kuota Gemini habis; sudah dinyalakan lagi — cookie segar terverifikasi.
+#    Rencana: pindah ke PC APOTIK, lalu workflow ini dihapus.)
