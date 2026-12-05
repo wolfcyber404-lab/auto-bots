@@ -32,6 +32,34 @@ DEFAULT_DURATION = 19500          # 5j25m — sama dengan workflow
 HEARTBEAT_SECONDS = 300
 
 
+def load_env_file(path=None):
+    """Muat KEY=VALUE dari file env (rahasia TIDAK ada di kode).
+
+    Baris '#' = komentar. Nilai boleh mengandung '=' (mis. cookie
+    PHPSESSID=...); hanya pemisah PERTAMA yang dipakai.
+    """
+    path = path or os.environ.get("CF_ENV_FILE") or os.path.join(
+        os.environ.get("USERPROFILE", os.path.expanduser("~")),
+        ".secrets", "cryptofisher.env")
+    if not os.path.exists(path):
+        log("file env tidak ada: %s" % path)
+        return 0
+    n = 0
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if k:
+                os.environ.setdefault(k, v)   # env eksplisit tetap menang
+                n += 1
+    log("env dimuat: %d kunci dari %s" % (n, path))
+    return n
+
+
+
 def log(msg):
     print("[%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg), flush=True)
 
@@ -199,6 +227,7 @@ def run_bot(duration, bot_log):
 
 # ---------------------------------------------------------------- main
 def main():
+    load_env_file()
     duration = int(os.environ.get("RUN_DURATION") or DEFAULT_DURATION)
     bot_log = os.environ.get(
         "HEARTBEAT_LOG",
