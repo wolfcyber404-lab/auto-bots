@@ -1121,9 +1121,19 @@ def solve_challenge(page, logfn):
 
 
 def _find_chrome():
-    """Cari binary Chromium/Chrome yang tersedia."""
+    """Cari binary Chromium/Chrome/Edge yang tersedia (Linux & Windows)."""
     import glob
     cands = []
+    win_pats = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(
+            r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(
+            r"%PROGRAMFILES%\Microsoft\Edge\Application\msedge.exe"),
+    ]
     for pat in (
         os.environ.get("CHROME_PATH", ""),
         "/usr/bin/chromium",
@@ -1131,11 +1141,11 @@ def _find_chrome():
         "/usr/bin/google-chrome",
         "/root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome",
         "/root/.cache/ms-playwright/chromium-*/chrome-linux/chrome",
-    ):
+    ) + tuple(win_pats):
         if pat:
             cands.extend(glob.glob(pat))
     for c in cands:
-        if os.path.isfile(c) and os.access(c, os.X_OK):
+        if os.path.isfile(c) and (os.name == "nt" or os.access(c, os.X_OK)):
             return c
     return None
 
@@ -1244,6 +1254,11 @@ def main():
         kw = {"headless": True}
         if chrome:
             kw["executable_path"] = chrome
+        elif os.name == "nt":
+            # Playwright bawaan belum tentu terunduh di Windows -> pakai
+            # Edge sistem (channel msedge) yang selalu ada.
+            kw = {"headless": True, "channel": "msedge"}
+            log("pakai channel msedge (Edge sistem)")
         try:
             browser = pw.chromium.launch(
                 **kw,
