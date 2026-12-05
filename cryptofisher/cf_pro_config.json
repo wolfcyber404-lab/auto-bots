@@ -13,7 +13,7 @@
   "wd_email": "",
   "wd_currency": "USDT",
   "wd_min": 0.001,
-  "save_for_upgrade": true,
+  "save_for_upgrade": false,
   "wd_cooldown_min": 10,
   "auto_ptc": true,
   "ptc_every_n": 3,

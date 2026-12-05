@@ -20,7 +20,7 @@
   "screws_reserve": 20,
   "auto_alloc": true,
   "auto_wd": true,
-  "wd_keep_for_upgrade": true,
+  "wd_keep_for_upgrade": false,
   "wd_reserve": 0.0,
   "auto_faucet": true,
   "auto_spin": true,
