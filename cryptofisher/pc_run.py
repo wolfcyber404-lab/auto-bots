@@ -29,7 +29,7 @@ GITHUB_PY = os.path.join(REPO, ".github")
 
 BASE = "https://cryptofisher.online"
 DEFAULT_DURATION = 19500          # 5j25m — sama dengan workflow
-HEARTBEAT_SECONDS = 300
+HEARTBEAT_SECONDS = 999999  # heartbeat individual DIMATIKAN — status via BotStatus-All
 
 
 def load_env_file(path=None):

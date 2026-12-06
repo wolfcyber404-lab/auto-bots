@@ -75,7 +75,7 @@ jobs:
           BOT_NAME: CryptoTaxi
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUN_STARTED_AT: /tmp/run_started_at
-          HEARTBEAT_SECONDS: "300"
+          HEARTBEAT_SECONDS: "999999"  # heartbeat individual DIMATIKAN — status gabungan via BotStatus-All
           HEARTBEAT_LOG: /tmp/bot.log
           # saldo dibaca dari log bot (Ringkas saldo) — balances.py tidak
           # mengenal thecryptotaxi, matikan agar tidak menampilkan milik bot lain

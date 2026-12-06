@@ -106,7 +106,7 @@ jobs:
           BOT_NAME: Buxy
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUN_STARTED_AT: /tmp/run_started_at
-          HEARTBEAT_SECONDS: "300"
+          HEARTBEAT_SECONDS: "999999"  # heartbeat individual DIMATIKAN — status gabungan via BotStatus-All
           HEARTBEAT_LOG: /tmp/bot.log
           # balances.py tidak mengenal buxy — matikan agar heartbeat tidak
           # menampilkan saldo milik bot lain
