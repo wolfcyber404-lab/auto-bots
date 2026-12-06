@@ -1,4 +1,8 @@
-# 🤖 auto-bots — 6 bot auto-claim berjalan 24/7 di GitHub Actions
+# 🤖 auto-bots — 5 bot auto-claim berjalan 24/7 di GitHub Actions
+
+> **catatan 06 Des 2026**: bot **buxy DIHAPUS** — akun buxy.top diblokir
+> situsnya (*Account blocked: bots, autoclickers and boosting — Rules 8.10
+> & 14.1*). Workflow `buxy.yml` + folder `buxy/` dihapus dari repo.
 
 Gratis, **tanpa kartu kredit**, tanpa nomor HP. Semua bot di-repo ini
 dijalankan bergantian oleh GitHub Actions dengan pola *auto-stop + jadwal*.
@@ -8,7 +12,6 @@ dijalankan bergantian oleh GitHub Actions dengan pola *auto-stop + jadwal*.
 | **cryptofisher** | cryptofisher.online | `requests` | `CRYPTOFISHER_COOKIE`, `FAUCETPAY_EMAIL` |
 | **scrapper** | tronscrapper / dogescrapper / pepescrapper / satoshiscrapper / ltcscrapper | stdlib saja | `FAUCETPAY_EMAIL` |
 | **gingerfaucet** | gingerfaucet.site | `requests`, Playwright + Chromium + Xvfb | `GINGER_FAAS_SESSION`, `GINGER_GEMINI_API_KEY` |
-| **buxy** | buxy.top | Playwright + Chromium + Xvfb | `BUXY_EMAIL`, `BUXY_PASSWORD`, `FAUCETPAY_EMAIL`, `BUXY_COOKIES` |
 | **thecryptotaxi** | thecryptotaxi.com | stdlib saja (murni HTTP) | `TAXI_COOKIE` (+ `FAUCETPAY_EMAIL` untuk label notifikasi) |
 | **catraid** | catraid.com | stdlib saja (murni HTTP) | `CATRAID_COOKIE` (+ `FAUCETPAY_EMAIL` untuk label notifikasi) |
 
@@ -36,11 +39,10 @@ cron tiap 5 jam  →  job mulai  →  bot jalan  →  auto-stop setelah ~5 jam
 | `cryptofisher.yml` | `10 */5 * * *` | 5j25m |
 | `scrapper.yml` | `25 */5 * * *` | 5j25m |
 | `gingerfaucet.yml` | `40 */5 * * *` | 5j10m (ada instalasi browser) |
-| `buxy.yml` | `55 */5 * * *` | 5 jam |
 | `taxi.yml` | `50 */5 * * *` | 5 jam |
 | `catraid.yml` | `45 */5 * * *` | 5 jam |
 
-Digeser 15 menit supaya keenamnya tidak start di detik yang sama.
+Digeser 15 menit supaya kelima (dulu keenam) tidak start di detik yang sama.
 
 ## Cara menambahkan / mengubah secret
 
@@ -49,54 +51,13 @@ Digeser 15 menit supaya keenamnya tidak start di detik yang sama.
 | Name | Isi dari mana |
 |---|---|
 | `CRYPTOFISHER_COOKIE` | Login situs → F12 → Application → Cookies → `PHPSESSID` |
-| `FAUCETPAY_EMAIL` | Alamat email FaucetPay kamu (dipakai cryptofisher, scrapper & buxy) |
+| `FAUCETPAY_EMAIL` | Alamat email FaucetPay kamu (dipakai cryptofisher & scrapper) |
 | `GINGER_FAAS_SESSION` | Cookie `faas_session` (OAuth FaucetPay) |
 | `GINGER_GEMINI_API_KEY` | https://aistudio.google.com/apikey |
-| `BUXY_EMAIL` | Email login akun buxy.top |
-| `BUXY_PASSWORD` | Password akun buxy.top |
 | `TAXI_COOKIE` | Cookie `__Host-ct_s` akun thecryptotaxi.com (F12 → Application → Cookies) |
-| `BUXY_COOKIES` | Isi file `state.json` hasil bot lokal (lihat di bawah) |
 | `CATRAID_COOKIE` | Cookie sesi catraid.com (F12 → Application → Cookies, gabung semua jadi satu baris `a=b; c=d`) |
 
 > Nilai secret **tidak pernah muncul di log** — GitHub otomatis menandainya `***`.
-
-> **buxy**: auto-WD **dimatikan** di GitHub (`BUXY_PAYOUT=0`) karena kode
-> konfirmasi 6 digit dari email harus ditulis manual. Jalankan bot dari
-> mesin lokal saat saldo ≥ 10 untuk menariknya ke FaucetPay.
-
-### Refresh cookie buxy (`BUXY_COOKIES`)
-
-Login Turnstile **tidak bisa diselesaikan dari IP datacenter GitHub**, jadi
-runner memakai cookie sesi hasil login bot lokal. Bot lokal otomatis menyimpan
-`/root/buxy/state.json` setiap login & setiap ronde surf. Kalau run GitHub
-gagal login ("cookie tersimpan tidak berlaku"), perbarui secret:
-
-```bash
-# 1. jalankan bot lokal dulu sebentar (sampai log "state sesi disimpan")
-# 2. unggah isi state.json ke Secret BUXY_COOKIES (API, terenkripsi)
-python - <<'PY'
-import base64, json, os, urllib.request
-from nacl import public
-TOKEN = os.environ["PAT"]            # PAT dengan scope repo
-REPO  = "wolfcyber404-lab/auto-bots"
-state = open("/root/buxy/state.json").read()
-json.loads(state)
-def api(m, p, b=None):
-    r = urllib.request.Request(f"https://api.github.com{p}",
-        data=json.dumps(b).encode() if b is not None else None, method=m,
-        headers={"Authorization": f"Bearer {TOKEN}",
-                 "Accept": "application/vnd.github+json"})
-    import urllib.error
-    try:
-        with urllib.request.urlopen(r, timeout=30) as x: return x.status, x.read()
-    except urllib.error.HTTPError as e: return e.code, e.read()
-st, pk = api("GET", f"/repos/{REPO}/actions/secrets/public-key"); pk = json.loads(pk)
-box = public.SealedBox(public.PublicKey(base64.b64decode(pk["key"])))
-enc = base64.b64encode(box.encrypt(state.encode())).decode()
-print("set:", api("PUT", f"/repos/{REPO}/actions/secrets/BUXY_COOKIES",
-      {"encrypted_value": enc, "key_id": pk["key_id"]})[0])
-PY
-```
 
 ## Cara menjalankan manual
 
@@ -137,7 +98,6 @@ auto-bots/
 │   ├── cryptofisher.yml
 │   ├── scrapper.yml
 │   ├── gingerfaucet.yml
-│   ├── buxy.yml
 │   ├── taxi.yml
 │   └── catraid.yml
 ├── cryptofisher/
@@ -150,8 +110,6 @@ auto-bots/
 │   ├── gingerfaucet_auto.py
 │   ├── claim_worker.py
 │   └── config.env              # FAAS_SESSION & GEMINI_API_KEY kosong
-├── buxy/
-│   └── buxy_auto.py            # kredensial dari env (BUXY_* Secret)
 ├── thecryptotaxi/
 │   └── taxi_auto.py            # cookie dari env (TAXI_COOKIE Secret)
 ├── catraid/
