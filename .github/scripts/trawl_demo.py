@@ -53,12 +53,15 @@ def title_of(html):
 
 
 def main():
-    target = (sys.argv[1] if len(sys.argv) > 1 else "").strip() or \
-        "https://nopecha.com/demo/cloudflare"
-    cases = [
-        ("kontrol", "https://example.com"),
-        ("target", target),
-    ]
+    raw = (sys.argv[1] if len(sys.argv) > 1 else "").strip() or \
+        "https://example.com,https://nowsecure.nl"
+    urls = [u.strip() for u in raw.split(",") if u.strip()]
+    if len(urls) == 1:
+        cases = [("target-1", urls[0])]
+    else:
+        # yang pertama = kontrol (halaman biasa), sisanya target uji
+        cases = [("kontrol", urls[0])] + \
+            [("target-%d" % i, u) for i, u in enumerate(urls[1:], 1)]
 
     print("=" * 78)
     print("TRAWL demo — API %s" % API)
@@ -121,16 +124,23 @@ def main():
 
     # --- ringkasan ---
     print("=" * 78)
-    ok_target = [r for r in results if r["label"] == "target" and not r["error"]]
-    if ok_target:
-        first = ok_target[0]
-        print("KESIMPULAN: target BERHASIL dibuka — tier %s, %s ms, "
-              "status %s" % (first.get("tier"), first.get("totalMs"),
-                             first.get("statusCode")))
-        print("  judul halaman: %s" % first.get("title"))
-    else:
-        print("KESIMPULAN: target GAGAL dibuka — lihat baris 'timings' "
-              "di atas untuk penyebabnya.")
+    seen = set()
+    for r in results:
+        if not r["label"].startswith("target") or r["label"] in seen:
+            continue
+        seen.add(r["label"])
+        ok = [x for x in results
+              if x["label"] == r["label"] and not x["error"]]
+        if ok:
+            first = ok[0]
+            print("KESIMPULAN %s (%s): BERHASIL — tier %s, %s ms, "
+                  "status %s" % (r["label"], r["url"], first.get("tier"),
+                                 first.get("totalMs"),
+                                 first.get("statusCode")))
+            print("  judul halaman: %s" % first.get("title"))
+        else:
+            print("KESIMPULAN %s (%s): GAGAL — lihat baris 'timings' "
+                  "di atas untuk penyebabnya." % (r["label"], r["url"]))
     print("Ringkasan tersimpan di %s" % OUT_JSON)
     print("=" * 78)
 
