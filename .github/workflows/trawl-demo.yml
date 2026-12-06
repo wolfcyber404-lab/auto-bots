@@ -1,0 +1,73 @@
+name: TRAWL-demo (uji bypass Cloudflare)
+
+# Demo manual saja — TIDAK jadwal, TIDAK mengganggu bot yang lain.
+# Menjalankan container TRAWL (ghcr.io/germondai/trawl) lalu menyapu
+# halaman yang dijaga anti-bot lewat POST /scrape.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "URL uji yang diharapkan terlindungi Cloudflare"
+        required: false
+        default: "https://nopecha.com/demo/cloudflare"
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull image TRAWL
+        run: |
+          echo "mulai $(date -u +%T)"
+          docker pull ghcr.io/germondai/trawl:latest
+          echo "selesai $(date -u +%T)"
+
+      - name: Jalankan container + tunggu /health
+        run: |
+          docker run -d --name trawl \
+            -p 127.0.0.1:8191:8191 \
+            --shm-size=1gb \
+            -e SESSION_CACHE_DRIVER=memory \
+            -e BROWSER_POOL_SIZE=1 \
+            -e METRICS_DASHBOARD_ENABLED=true \
+            ghcr.io/germondai/trawl:latest
+          echo "menunggu /health ..."
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8191/health >/dev/null 2>&1; then
+              echo "health OK pada percobaan ke-$i"
+              ok=1
+              break
+            fi
+            sleep 5
+          done
+          echo "--- isi /health ---"
+          curl -fsS http://127.0.0.1:8191/health || true
+          echo
+          if [ "$ok" != "1" ]; then
+            echo "::error::TRAWL /health tidak pernah siap"
+            docker logs trawl | tail -80
+            exit 1
+          fi
+
+      - name: Uji scrape (2x per target: first + repeat)
+        env:
+          TARGET: ${{ github.event.inputs.target }}
+        run: python3 .github/scripts/trawl_demo.py "$TARGET"
+
+      - name: Kumpulkan log container
+        if: always()
+        run: docker logs trawl > trawl-container.log 2>&1 || true
+
+      - name: Upload hasil (JSON + HTML + log)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trawl-demo
+          path: |
+            trawl-demo.json
+            trawl-demo-*.html
+            trawl-container.log
+          if-no-files-found: warn
