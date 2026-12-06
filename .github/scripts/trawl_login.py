@@ -2,17 +2,18 @@
 # -*- coding: utf-8 -*-
 """trawl_login.py — demo LOGIN BENERAN bux4btc lewat TRAWL (stdlib saja).
 
-Alur (semua di dalam satu browser session `keepPage`):
-  1. POST /sessions          -> buat session bernama
-  2. scrape /login           -> buka halaman login (challenge + Turnstile)
-  3. eval                    -> isi username/password + cek token Turnstile
-  4. eval                    -> kalau token kosong: panggil turnstile.execute()
-  5. eval                    -> klik tombol Sign In (submit form asli)
-  6. eval                    -> baca URL/judul/halaman sesudah submit
-  7. scrape /dashboard       -> bukti login (harusnya bukan halaman login lagi)
+v2: masalah v1 — solver internal mengklik widget 40x tapi token tidak
+pernah terbit (kemungkinan klik berulang mereset verifikasi). Sekarang:
+  1. scrape /login dengan solveEmbeddedCaptchas=false (biarkan widget
+     render tenang) + screenshot untuk diagnostik
+  2. eval -> cek state widget (iframe, token, getResponse, teks error)
+  3. eval -> turnstile.execute() tunggu hasil (polling)
+  4. kalau kosong -> render ulang widget segar + polling lagi
+  5. token ada -> isi form -> klik Sign In -> verifikasi /dashboard
 
 Kredensial dari env (GitHub secret) — TIDAK pernah dicetak.
 """
+import base64
 import json
 import os
 import re
@@ -37,7 +38,6 @@ def log(step, detail):
 
 
 def call(method, path, body=None, timeout=300):
-    """-> (http_code, dict)"""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         API + path, data=data, method=method,
@@ -62,8 +62,8 @@ def call(method, path, body=None, timeout=300):
 
 
 def scrape(url, **kw):
-    body = dict({"url": url, "maxTimeout": 240000}, **kw)
-    return call("POST", "/sessions/%s/scrape" % SID, body, timeout=300)
+    body = dict({"url": url, "maxTimeout": 300000}, **kw)
+    return call("POST", "/sessions/%s/scrape" % SID, body, timeout=330)
 
 
 def ev(expr, timeout=60):
@@ -76,50 +76,89 @@ def ev(expr, timeout=60):
 def save_html(name, html):
     with open(name, "w", encoding="utf-8") as f:
         f.write(html or "")
-    return name
 
 
-def fill_expr():
-    return (
-        "(() => {"
-        " const u=document.querySelector('input[name=\"username\"]');"
-        " const p=document.querySelector('input[name=\"password\"]');"
-        " const t=document.querySelector('input[name=\"cf-turnstile-response\"]');"
-        " if(!u||!p) return JSON.stringify({ok:false,reason:'form tidak ketemu'});"
-        " u.value=%s; p.value=%s;"
-        " u.dispatchEvent(new Event('input',{bubbles:true}));"
-        " p.dispatchEvent(new Event('input',{bubbles:true}));"
-        " return JSON.stringify({ok:true,"
-        "  tokenLen:(t&&t.value)?t.value.length:0,"
-        "  hasTurnstile:(typeof turnstile!=='undefined'),"
-        "  action:(document.querySelector('form')||{}).action||null,"
-        "  title:document.title});"
-        "})()"
-    ) % (json.dumps(USER), json.dumps(PASS))
+def save_shot(res, name):
+    shot = res.get("screenshot")
+    if shot:
+        with open(name, "wb") as f:
+            f.write(base64.b64decode(shot))
+        log("screenshot", "tersimpan %s (%d byte)" % (name, len(shot)))
+        return True
+    log("screenshot", "tidak ada di response")
+    return False
 
 
-TOKEN_LEN_EXPR = (
-    "(() => { const t=document.querySelector('input[name=\"cf-turnstile-response\"]');"
-    " return String(t&&t.value?t.value.length:0); })()"
+FILL_EXPR = (
+    "(() => {"
+    " const u=document.querySelector('input[name=\"username\"]');"
+    " const p=document.querySelector('input[name=\"password\"]');"
+    " if(!u||!p) return JSON.stringify({ok:false,reason:'form tidak ketemu'});"
+    " u.value=%s; p.value=%s;"
+    " u.dispatchEvent(new Event('input',{bubbles:true}));"
+    " p.dispatchEvent(new Event('input',{bubbles:true}));"
+    " return JSON.stringify({ok:true,"
+    "  tokenLen:(document.querySelector('input[name=\"cf-turnstile-response\"]')"
+    "           ||{value:''}).value.length,"
+    "  title:document.title});"
+    "})()"
+) % (json.dumps(USER), json.dumps(PASS))
+
+# state widget: panjang token di input, getResponse() via API, iframe, teks
+INSPECT_EXPR = (
+    "JSON.stringify((() => {"
+    " const c=document.querySelector('.cf-turnstile');"
+    " const i=document.querySelector('input[name=\"cf-turnstile-response\"]');"
+    " let api='n/a';"
+    " if(typeof turnstile!=='undefined' && turnstile.getResponse){"
+    "   try{ api=String((turnstile.getResponse()||'').length); }"
+    "   catch(e){ api='err:'+e.message; } }"
+    " return {"
+    "   inputLen: i&&i.value ? i.value.length : 0,"
+    "   apiLen: api,"
+    "   iframes: document.querySelectorAll('iframe').length,"
+    "   widgetText: c ? (c.innerText||'').slice(0,120) : '(no .cf-turnstile)',"
+    "   widgetHTML: c ? c.innerHTML.slice(0,400) : '',"
+    "   title: document.title"
+    " }; })())"
 )
 
 EXECUTE_EXPR = (
-    "(() => { try { if(typeof turnstile==='undefined') return 'no-turnstile';"
+    "(() => { try { if(typeof turnstile==='undefined') return 'no-api';"
     " turnstile.execute(); return 'execute-ok'; }"
     " catch(e) { return 'execute-gagal: '+e.message; } })()"
+)
+
+# token via API juga (callback kadang tidak mengisi input)
+TOKEN_POLL_EXPR = (
+    "(() => {"
+    " const i=document.querySelector('input[name=\"cf-turnstile-response\"]');"
+    " const a=(typeof turnstile!=='undefined'&&turnstile.getResponse)"
+    "   ? (function(){try{return (turnstile.getResponse()||'').length}"
+    "      catch(e){return -1}})() : -2;"
+    " return String((i&&i.value)?i.value.length:0)+'|'+String(a);"
+    "})()"
+)
+
+RENDER_EXPR = (
+    "(() => { const c=document.querySelector('.cf-turnstile');"
+    " if(!c) return 'container-tidak-ada';"
+    " if(typeof turnstile==='undefined') return 'api-tidak-ada';"
+    " const sk=c.getAttribute('data-sitekey');"
+    " c.innerHTML='';"
+    " try { const w=turnstile.render(c,{sitekey:sk,theme:'auto'});"
+    "       return 'render-ok|'+w; }"
+    " catch(e){ return 'render-gagal: '+e.message; } })()"
 )
 
 CLICK_EXPR = (
     "(() => {"
     " const b=document.querySelector('button[type=\"submit\"].btn-login')"
-    "      || document.querySelector('button[type=\"submit\"]')"
-    "      || document.querySelector('input[type=\"submit\"]');"
+    "      || document.querySelector('button[type=\"submit\"]');"
     " if(b) { b.click(); return 'klik-tombol'; }"
-    " const f=document.querySelector('form[action=\"/login\"]')"
-    "      || document.querySelector('form');"
+    " const f=document.querySelector('form[action=\"/login\"]');"
     " if(f) { f.submit(); return 'form-submit'; }"
-    " return 'tombol-tidak-ada';"
-    "})()"
+    " return 'tombol-tidak-ada'; })()"
 )
 
 STATE_EXPR = (
@@ -128,16 +167,39 @@ STATE_EXPR = (
 )
 
 
+def poll_token(label, tries=15, gap=4):
+    """-> panjang token (int) terbesar yang terlihat; -1 kalau API error."""
+    best_in, best_api = 0, -99
+    for i in range(tries):
+        code, val = ev(TOKEN_POLL_EXPR)
+        try:
+            a, b = str(val).split("|")
+            tin, api = int(a), int(b)
+        except (ValueError, AttributeError):
+            tin, api = 0, -99
+        best_in = max(best_in, tin)
+        best_api = max(best_api, api)
+        if tin > 0 or api > 0:
+            log(label, "TOKEN TERBIT (input=%d api=%d) setelah ~%ds" % (
+                tin, api, gap * (i + 1)))
+            return max(tin, api)
+        if i == 0 or (i + 1) % 4 == 0:
+            log(label, "poll ke-%d: input=%d api=%s" % (i + 1, tin, api))
+        time.sleep(gap)
+    log(label, "token TETAP kosong setelah ~%ds (input=%d api=%s)" % (
+        gap * tries, best_in, best_api if best_api > -99 else "n/a"))
+    return 0
+
+
 def main():
     if not USER or not PASS:
         print("::error::BUX4BTC_USER / BUX4BTC_PASS tidak tersedia di secret")
         sys.exit(1)
 
     print("=" * 78)
-    print("TRAWL demo LOGIN bux4btc — session '%s'" % SID)
+    print("TRAWL demo LOGIN bux4btc v2 — session '%s'" % SID)
     print("=" * 78)
 
-    # 1. buat session (keepPage agar eval bisa dipakai bolak-balik)
     code, res = call("POST", "/sessions", {"id": SID, "keepPage": True})
     if code in (201, 409):
         log("session", "dibuat (HTTP %s)" % code)
@@ -146,9 +208,10 @@ def main():
         sys.exit(1)
 
     try:
-        # 2. buka halaman login
-        log("scrape /login", "membuka halaman login ...")
-        code, r = scrape("https://bux4btc.com/login")
+        # 1. buka halaman login TANPA gangguan solver internal + screenshot
+        log("scrape /login", "membuka (solveEmbeddedCaptchas=false) ...")
+        code, r = scrape("https://bux4btc.com/login",
+                         solveEmbeddedCaptchas=False, screenshot=True)
         if code != 200:
             log("scrape /login", "GAGAL HTTP %s err=%s timings=%s" % (
                 code, r.get("error"),
@@ -157,49 +220,38 @@ def main():
             sys.exit(1)
         html = r.get("html") or ""
         save_html("trawl-login-1-form.html", html)
+        save_shot(r, "trawl-login-1-form.jpg")
         m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
-        log("scrape /login", "OK tier=%s totalMs=%s captchaSolved=%s title=%r" % (
-            r.get("tier"), r.get("totalMs"), r.get("captchasSolved"),
+        log("scrape /login", "OK tier=%s totalMs=%s title=%r" % (
+            r.get("tier"), r.get("totalMs"),
             re.sub(r"\s+", " ", m.group(1)).strip()[:60] if m else "?"))
 
-        # 3. isi form
-        code, val = ev(fill_expr())
-        try:
-            fill = json.loads(val) if isinstance(val, str) else val
-        except (ValueError, TypeError):
-            fill = {"ok": False, "reason": "eval balikan aneh: %r" % (val,)}
-        log("eval isi-form", "HTTP %s -> %s" % (code, fill))
-        if not fill.get("ok"):
-            sys.exit(1)
+        # 2. inspect state widget
+        code, val = ev(INSPECT_EXPR)
+        log("inspect widget", "HTTP %s -> %s" % (code, val))
 
-        # 4. token Turnstile (kalau kosong, paksa widget execute lalu poll)
-        token_len = int(fill.get("tokenLen") or 0)
-        if token_len <= 0 and fill.get("hasTurnstile"):
-            log("turnstile", "token kosong -> panggil turnstile.execute()")
+        # 3. execute tunggu token
+        log("turnstile", "panggil turnstile.execute()")
+        code, val = ev(EXECUTE_EXPR)
+        log("turnstile", "execute -> %s" % val)
+        token_len = poll_token("execute+poll")
+
+        # 4. render ulang widget segar kalau masih kosong
+        if token_len <= 0:
+            log("re-render", "widget tidak menghasil -> render ulang segar")
+            code, val = ev(RENDER_EXPR)
+            log("re-render", "-> %s" % val)
             code, val = ev(EXECUTE_EXPR)
-            log("turnstile", "execute -> %s" % val)
-            for i in range(14):
-                time.sleep(3)
-                code, val = ev(TOKEN_LEN_EXPR)
-                try:
-                    token_len = int(val)
-                except (ValueError, TypeError):
-                    token_len = 0
-                if token_len > 0:
-                    log("turnstile", "token terisi (%d char) setelah ~%ds" % (
-                        token_len, 3 * (i + 1)))
-                    break
-            else:
-                log("turnstile", "token TETAP kosong setelah ~42s")
-        else:
-            log("turnstile", "token siap (%d char)" % token_len)
+            log("re-render", "execute -> %s" % val)
+            token_len = poll_token("render+poll")
 
-        # 5. klik Sign In
+        # 5. isi form + klik (token sudah siap atau memaksa coba)
+        code, val = ev(FILL_EXPR)
+        log("eval isi-form", "HTTP %s -> %s" % (code, val))
         code, val = ev(CLICK_EXPR)
         log("eval klik", "HTTP %s -> %s" % (code, val))
         time.sleep(8)
 
-        # 6. baca keadaan sesudah submit
         code, val = ev(STATE_EXPR)
         try:
             state = json.loads(val) if isinstance(val, str) else {}
@@ -209,76 +261,51 @@ def main():
         final_url = state.get("url", "")
         body_txt = state.get("body", "")
 
-        # kalau masih di /login, coba ulangi sekali dengan token baru
-        if "/login" in final_url:
-            log("retry", "masih di /login -> isi ulang + execute + klik lagi")
-            ev(fill_expr())
-            ev(EXECUTE_EXPR)
-            for _ in range(10):
-                time.sleep(3)
-                code, val = ev(TOKEN_LEN_EXPR)
-                try:
-                    if int(val) > 0:
-                        break
-                except (ValueError, TypeError):
-                    pass
-            ev(CLICK_EXPR)
-            time.sleep(8)
-            code, val = ev(STATE_EXPR)
-            try:
-                state = json.loads(val) if isinstance(val, str) else {}
-            except (ValueError, TypeError):
-                state = {"raw": str(val)[:400]}
-            log("retry sesudah", "HTTP %s -> %s" % (code, state))
-            final_url = state.get("url", final_url)
-            body_txt = state.get("body", body_txt)
-
-        # 7. bukti: buka /dashboard di session yang sama
+        # 6. bukti: /dashboard di session yang sama
         log("scrape /dashboard", "membuka dashboard ...")
-        code, r = scrape("https://bux4btc.com/dashboard")
-        dash_html = ""
+        code, r = scrape("https://bux4btc.com/dashboard", screenshot=True)
         dash_ok = False
+        dash_url = ""
         if code == 200:
             dash_html = r.get("html") or ""
             save_html("trawl-login-2-dashboard.html", dash_html)
+            save_shot(r, "trawl-login-2-dashboard.jpg")
+            dash_url = r.get("url") or ""
             low = dash_html.lower()
-            dash_ok = ("/login" not in (r.get("url") or "")) and not (
-                'name="password"' in low)
+            dash_ok = ("/login" not in dash_url) and 'name="password"' not in low
             log("scrape /dashboard", "OK tier=%s url=%s bytes=%d" % (
-                r.get("tier"), r.get("url"), len(dash_html)))
+                r.get("tier"), dash_url, len(dash_html)))
         else:
             log("scrape /dashboard", "GAGAL HTTP %s err=%s" % (
                 code, r.get("error")))
 
-        # 8. cookie session (nama saja, tanpa nilai)
         code, r = call("GET", "/sessions/%s/cookies" % SID)
         names = [c.get("name") for c in (r.get("cookies") or [])] \
             if code == 200 else ["(gagal HTTP %s)" % code]
         log("cookies", "nama: %s" % ", ".join(names))
 
-        # --- kesimpulan ---
         print("=" * 78)
         logged_in = dash_ok and "/login" not in final_url
         if logged_in:
             print("KESIMPULAN: LOGIN BERHASIL ✅")
+            print("  token turnstile : %d char" % token_len)
             print("  URL sesudah submit : %s" % final_url)
-            print("  judul               : %s" % state.get("title"))
-            print("  dashboard           : terbuka, bukan halaman login")
-            print("  cookie session      : %s" % ", ".join(names))
-            print("  teks awal halaman   : %s" %
+            print("  dashboard       : %s" % dash_url)
+            print("  cookie session  : %s" % ", ".join(names))
+            print("  teks awal       : %s" %
                   re.sub(r"\s+", " ", body_txt)[:300])
         else:
-            print("KESIMPULAN: LOGIN GAGAL ❌")
+            print("KESIMPULAN: LOGIN GAGAL ❌ (token=%d char)" % token_len)
             print("  URL sesudah submit : %s" % final_url)
-            print("  judul               : %s" % state.get("title"))
             print("  teks awal halaman   : %s" %
                   re.sub(r"\s+", " ", body_txt)[:400])
-            print("  (lihat trawl-login-1-form.html & log eval di atas)")
+            print("  lihat: trawl-login-1-form.jpg (tampilan widget),")
+            print("         baris 'inspect widget' di log atas")
         print("=" * 78)
 
         with open(OUT_JSON, "w", encoding="utf-8") as f:
             json.dump({"loggedIn": logged_in, "finalUrl": final_url,
-                       "title": state.get("title"),
+                       "title": state.get("title"), "tokenLen": token_len,
                        "cookies": names, "log": log_rows},
                       f, indent=2, ensure_ascii=False)
         print("Ringkasan tersimpan di %s" % OUT_JSON)
