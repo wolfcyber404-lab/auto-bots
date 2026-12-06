@@ -2,16 +2,18 @@
 # -*- coding: utf-8 -*-
 """trawl_login.py — demo LOGIN BENERAN bux4btc lewat TRAWL (stdlib saja).
 
-v2: masalah v1 — solver internal mengklik widget 40x tapi token tidak
-pernah terbit (kemungkinan klik berulang mereset verifikasi). Sekarang:
-  1. scrape /login dengan solveEmbeddedCaptchas=false (biarkan widget
-     render tenang) + screenshot untuk diagnostik
-  2. eval -> cek state widget (iframe, token, getResponse, teks error)
-  3. eval -> turnstile.execute() tunggu hasil (polling)
-  4. kalau kosong -> render ulang widget segar + polling lagi
-  5. token ada -> isi form -> klik Sign In -> verifikasi /dashboard
+v3: diagnosis v1/v2 — widget Turnstile menampilkan "Verification failed"
+merah dari IP datacenter GitHub (screenshot membuktikan), jadi token tidak
+pernah terbit secara lokal. Rencana:
+  1. scrape /login (solveEmbeddedCaptchas=false) -> CSRF token + UA browser
+  2. eval isi username/password
+  3. selesaikan Turnstile lewat AnySolver (TurnstileTokenProxyLess,
+     key dari GitHub secret) -> token segar (berlaku 300 dtk, sekali pakai)
+  4. eval suntik token ke input cf-turnstile-response
+  5. eval klik Sign In SEGERA (dalam jendela 300 dtk)
+  6. verifikasi /dashboard di session yang sama
 
-Kredensial dari env (GitHub secret) — TIDAK pernah dicetak.
+Kredensial & key dari env (GitHub secret) — TIDAK pernah dicetak.
 """
 import base64
 import json
@@ -23,10 +25,15 @@ import urllib.error
 import urllib.request
 
 API = "http://127.0.0.1:8191"
+ANY = "https://api.anysolver.com"
 SID = "buxdemo"
 OUT_JSON = "trawl-login.json"
+SITEKEY = "0x4AAAAAAGWGso1jBzN23aLJ"
+LOGIN_URL = "https://bux4btc.com/login"
+
 USER = os.environ.get("BUX4BTC_USER", "")
 PASS = os.environ.get("BUX4BTC_PASS", "")
+ANYKEY = os.environ.get("ANYSOLVER_KEY", "").strip()
 
 log_rows = []
 
@@ -37,10 +44,10 @@ def log(step, detail):
     log_rows.append({"step": step, "detail": detail})
 
 
-def call(method, path, body=None, timeout=300):
+def call(method, path, body=None, timeout=300, base=API):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
-        API + path, data=data, method=method,
+        base + path, data=data, method=method,
         headers={"Content-Type": "application/json"})
     t0 = time.time()
     try:
@@ -84,71 +91,29 @@ def save_shot(res, name):
         with open(name, "wb") as f:
             f.write(base64.b64decode(shot))
         log("screenshot", "tersimpan %s (%d byte)" % (name, len(shot)))
-        return True
-    log("screenshot", "tidak ada di response")
-    return False
 
 
-FILL_EXPR = (
-    "(() => {"
-    " const u=document.querySelector('input[name=\"username\"]');"
-    " const p=document.querySelector('input[name=\"password\"]');"
-    " if(!u||!p) return JSON.stringify({ok:false,reason:'form tidak ketemu'});"
-    " u.value=%s; p.value=%s;"
-    " u.dispatchEvent(new Event('input',{bubbles:true}));"
-    " p.dispatchEvent(new Event('input',{bubbles:true}));"
-    " return JSON.stringify({ok:true,"
-    "  tokenLen:(document.querySelector('input[name=\"cf-turnstile-response\"]')"
-    "           ||{value:''}).value.length,"
-    "  title:document.title});"
-    "})()"
-) % (json.dumps(USER), json.dumps(PASS))
+def fill_expr():
+    return (
+        "(() => {"
+        " const u=document.querySelector('input[name=\"username\"]');"
+        " const p=document.querySelector('input[name=\"password\"]');"
+        " if(!u||!p) return JSON.stringify({ok:false,reason:'form tidak ketemu'});"
+        " u.value=%s; p.value=%s;"
+        " u.dispatchEvent(new Event('input',{bubbles:true}));"
+        " p.dispatchEvent(new Event('input',{bubbles:true}));"
+        " return JSON.stringify({ok:true, title:document.title});"
+        "})()"
+    ) % (json.dumps(USER), json.dumps(PASS))
 
-# state widget: panjang token di input, getResponse() via API, iframe, teks
-INSPECT_EXPR = (
-    "JSON.stringify((() => {"
-    " const c=document.querySelector('.cf-turnstile');"
-    " const i=document.querySelector('input[name=\"cf-turnstile-response\"]');"
-    " let api='n/a';"
-    " if(typeof turnstile!=='undefined' && turnstile.getResponse){"
-    "   try{ api=String((turnstile.getResponse()||'').length); }"
-    "   catch(e){ api='err:'+e.message; } }"
-    " return {"
-    "   inputLen: i&&i.value ? i.value.length : 0,"
-    "   apiLen: api,"
-    "   iframes: document.querySelectorAll('iframe').length,"
-    "   widgetText: c ? (c.innerText||'').slice(0,120) : '(no .cf-turnstile)',"
-    "   widgetHTML: c ? c.innerHTML.slice(0,400) : '',"
-    "   title: document.title"
-    " }; })())"
-)
 
-EXECUTE_EXPR = (
-    "(() => { try { if(typeof turnstile==='undefined') return 'no-api';"
-    " turnstile.execute(); return 'execute-ok'; }"
-    " catch(e) { return 'execute-gagal: '+e.message; } })()"
-)
-
-# token via API juga (callback kadang tidak mengisi input)
-TOKEN_POLL_EXPR = (
+INJECT_EXPR_TMPL = (
     "(() => {"
     " const i=document.querySelector('input[name=\"cf-turnstile-response\"]');"
-    " const a=(typeof turnstile!=='undefined'&&turnstile.getResponse)"
-    "   ? (function(){try{return (turnstile.getResponse()||'').length}"
-    "      catch(e){return -1}})() : -2;"
-    " return String((i&&i.value)?i.value.length:0)+'|'+String(a);"
+    " if(!i) return 'input-tidak-ada';"
+    " i.value=%s;"
+    " return 'token-disuntik|'+i.value.length;"
     "})()"
-)
-
-RENDER_EXPR = (
-    "(() => { const c=document.querySelector('.cf-turnstile');"
-    " if(!c) return 'container-tidak-ada';"
-    " if(typeof turnstile==='undefined') return 'api-tidak-ada';"
-    " const sk=c.getAttribute('data-sitekey');"
-    " c.innerHTML='';"
-    " try { const w=turnstile.render(c,{sitekey:sk,theme:'auto'});"
-    "       return 'render-ok|'+w; }"
-    " catch(e){ return 'render-gagal: '+e.message; } })()"
 )
 
 CLICK_EXPR = (
@@ -166,38 +131,56 @@ STATE_EXPR = (
     " body:(document.body?document.body.innerText:'').slice(0,700)})"
 )
 
+TOKEN_CHECK_EXPR = (
+    "(() => { const i=document.querySelector('input[name=\"cf-turnstile-response\"]');"
+    " return String(i&&i.value?i.value.length:0); })()"
+)
 
-def poll_token(label, tries=15, gap=4):
-    """-> panjang token (int) terbesar yang terlihat; -1 kalau API error."""
-    best_in, best_api = 0, -99
-    for i in range(tries):
-        code, val = ev(TOKEN_POLL_EXPR)
-        try:
-            a, b = str(val).split("|")
-            tin, api = int(a), int(b)
-        except (ValueError, AttributeError):
-            tin, api = 0, -99
-        best_in = max(best_in, tin)
-        best_api = max(best_api, api)
-        if tin > 0 or api > 0:
-            log(label, "TOKEN TERBIT (input=%d api=%d) setelah ~%ds" % (
-                tin, api, gap * (i + 1)))
-            return max(tin, api)
-        if i == 0 or (i + 1) % 4 == 0:
-            log(label, "poll ke-%d: input=%d api=%s" % (i + 1, tin, api))
-        time.sleep(gap)
-    log(label, "token TETAP kosong setelah ~%ds (input=%d api=%s)" % (
-        gap * tries, best_in, best_api if best_api > -99 else "n/a"))
-    return 0
+
+def solve_turnstile(ua):
+    """-> (token, cost, provider) atau (None, 0, alasan_gagal)."""
+    if not ANYKEY:
+        return None, 0, "ANYSOLVER_KEY kosong"
+    log("anysolver", "kirim TurnstileTokenProxyLess (sitekey %s...)" % SITEKEY[:12])
+    task = {"type": "TurnstileTokenProxyLess",
+            "websiteURL": LOGIN_URL, "websiteKey": SITEKEY}
+    if ua:
+        task["userAgent"] = ua
+    code, r = call("POST", "/createTask",
+                   {"clientKey": ANYKEY, "task": task}, base=ANY)
+    if r.get("errorId") or not r.get("taskId"):
+        return None, 0, "createTask ditolak: %s" % str(r)[:200]
+    tid = r["taskId"]
+    log("anysolver", "task %s dibuat — polling..." % tid)
+    for i in range(60):
+        time.sleep(2)
+        code, r = call("POST", "/getTaskResult",
+                       {"clientKey": ANYKEY, "taskId": tid}, base=ANY)
+        st = str(r.get("status", "")).lower()
+        if st == "ready":
+            sol = r.get("solution") or {}
+            tok = sol.get("token") or ""
+            cost = r.get("cost", 0)
+            prov = r.get("provider", "?")
+            if tok:
+                log("anysolver", "TOKEN siap (%d char) via %s — biaya $%s" % (
+                    len(tok), prov, cost))
+                return tok, cost, prov
+            return None, 0, "ready tapi token kosong: %s" % str(sol)[:160]
+        if st == "failed" or r.get("errorId"):
+            return None, 0, "gagal: %s" % str(r)[:200]
+        if i % 10 == 9:
+            log("anysolver", "poll ke-%d status=%s" % (i + 1, st))
+    return None, 0, "timeout 120s"
 
 
 def main():
     if not USER or not PASS:
-        print("::error::BUX4BTC_USER / BUX4BTC_PASS tidak tersedia di secret")
+        print("::error::BUX4BTC_USER / BUX4BTC_PASS tidak tersedia")
         sys.exit(1)
 
     print("=" * 78)
-    print("TRAWL demo LOGIN bux4btc v2 — session '%s'" % SID)
+    print("TRAWL demo LOGIN bux4btc v3 (anysolver untuk Turnstile)")
     print("=" * 78)
 
     code, res = call("POST", "/sessions", {"id": SID, "keepPage": True})
@@ -207,51 +190,50 @@ def main():
         log("session", "GAGAL HTTP %s -> %s" % (code, res))
         sys.exit(1)
 
+    cost_total = 0.0
     try:
-        # 1. buka halaman login TANPA gangguan solver internal + screenshot
-        log("scrape /login", "membuka (solveEmbeddedCaptchas=false) ...")
-        code, r = scrape("https://bux4btc.com/login",
-                         solveEmbeddedCaptchas=False, screenshot=True)
+        # 1. buka halaman login
+        log("scrape /login", "membuka halaman ...")
+        code, r = scrape(LOGIN_URL, solveEmbeddedCaptchas=False,
+                         screenshot=True)
         if code != 200:
-            log("scrape /login", "GAGAL HTTP %s err=%s timings=%s" % (
-                code, r.get("error"),
-                [(t.get("tier"), t.get("status"), t.get("reason"))
-                 for t in (r.get("timings") or [])]))
+            log("scrape /login", "GAGAL HTTP %s err=%s" % (code, r.get("error")))
             sys.exit(1)
         html = r.get("html") or ""
+        ua = r.get("userAgent") or ""
         save_html("trawl-login-1-form.html", html)
         save_shot(r, "trawl-login-1-form.jpg")
         m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
-        log("scrape /login", "OK tier=%s totalMs=%s title=%r" % (
+        log("scrape /login", "OK tier=%s totalMs=%s title=%r ua=%r" % (
             r.get("tier"), r.get("totalMs"),
-            re.sub(r"\s+", " ", m.group(1)).strip()[:60] if m else "?"))
+            re.sub(r"\s+", " ", m.group(1)).strip()[:50] if m else "?",
+            ua[:60]))
 
-        # 2. inspect state widget
-        code, val = ev(INSPECT_EXPR)
-        log("inspect widget", "HTTP %s -> %s" % (code, val))
-
-        # 3. execute tunggu token
-        log("turnstile", "panggil turnstile.execute()")
-        code, val = ev(EXECUTE_EXPR)
-        log("turnstile", "execute -> %s" % val)
-        token_len = poll_token("execute+poll")
-
-        # 4. render ulang widget segar kalau masih kosong
-        if token_len <= 0:
-            log("re-render", "widget tidak menghasil -> render ulang segar")
-            code, val = ev(RENDER_EXPR)
-            log("re-render", "-> %s" % val)
-            code, val = ev(EXECUTE_EXPR)
-            log("re-render", "execute -> %s" % val)
-            token_len = poll_token("render+poll")
-
-        # 5. isi form + klik (token sudah siap atau memaksa coba)
-        code, val = ev(FILL_EXPR)
+        # 2. isi form lebih dulu (token disuntik belakangan, jendela 300 dtk)
+        code, val = ev(fill_expr())
         log("eval isi-form", "HTTP %s -> %s" % (code, val))
+
+        # 3. solve Turnstile via AnySolver
+        token, cost, prov = solve_turnstile(ua)
+        if not token:
+            log("anysolver", "GAGAL: %s" % prov)
+            with open(OUT_JSON, "w", encoding="utf-8") as f:
+                json.dump({"loggedIn": False, "stage": "solve",
+                           "reason": prov, "log": log_rows},
+                          f, indent=2, ensure_ascii=False)
+            sys.exit(3)
+        cost_total = float(cost or 0)
+
+        # 4. suntik token + klik SEGERA
+        code, val = ev(INJECT_EXPR_TMPL % json.dumps(token))
+        log("eval suntik", "HTTP %s -> %s" % (code, val))
+        code, val = ev(TOKEN_CHECK_EXPR)
+        log("verifikasi input", "panjang token di form = %s" % val)
         code, val = ev(CLICK_EXPR)
         log("eval klik", "HTTP %s -> %s" % (code, val))
         time.sleep(8)
 
+        # 5. baca keadaan
         code, val = ev(STATE_EXPR)
         try:
             state = json.loads(val) if isinstance(val, str) else {}
@@ -261,7 +243,7 @@ def main():
         final_url = state.get("url", "")
         body_txt = state.get("body", "")
 
-        # 6. bukti: /dashboard di session yang sama
+        # 6. bukti: /dashboard
         log("scrape /dashboard", "membuka dashboard ...")
         code, r = scrape("https://bux4btc.com/dashboard", screenshot=True)
         dash_ok = False
@@ -281,33 +263,31 @@ def main():
 
         code, r = call("GET", "/sessions/%s/cookies" % SID)
         names = [c.get("name") for c in (r.get("cookies") or [])] \
-            if code == 200 else ["(gagal HTTP %s)" % code]
+            if code == 200 else ["(gagal)"]
         log("cookies", "nama: %s" % ", ".join(names))
 
         print("=" * 78)
         logged_in = dash_ok and "/login" not in final_url
         if logged_in:
             print("KESIMPULAN: LOGIN BERHASIL ✅")
-            print("  token turnstile : %d char" % token_len)
-            print("  URL sesudah submit : %s" % final_url)
-            print("  dashboard       : %s" % dash_url)
-            print("  cookie session  : %s" % ", ".join(names))
-            print("  teks awal       : %s" %
-                  re.sub(r"\s+", " ", body_txt)[:300])
+            print("  turnstile   : %s (biaya $%.5f)" % (prov, cost_total))
+            print("  URL submit  : %s" % final_url)
+            print("  dashboard   : %s" % dash_url)
+            print("  cookie      : %s" % ", ".join(names))
+            print("  teks awal   : %s" % re.sub(r"\s+", " ", body_txt)[:300])
         else:
-            print("KESIMPULAN: LOGIN GAGAL ❌ (token=%d char)" % token_len)
-            print("  URL sesudah submit : %s" % final_url)
-            print("  teks awal halaman   : %s" %
+            print("KESIMPULAN: LOGIN GAGAL ❌")
+            print("  URL submit  : %s" % final_url)
+            print("  teks awal   : %s" %
                   re.sub(r"\s+", " ", body_txt)[:400])
-            print("  lihat: trawl-login-1-form.jpg (tampilan widget),")
-            print("         baris 'inspect widget' di log atas")
+            print("  lihat trawl-login-*.jpg + baris log di atas")
         print("=" * 78)
 
         with open(OUT_JSON, "w", encoding="utf-8") as f:
             json.dump({"loggedIn": logged_in, "finalUrl": final_url,
-                       "title": state.get("title"), "tokenLen": token_len,
-                       "cookies": names, "log": log_rows},
-                      f, indent=2, ensure_ascii=False)
+                       "title": state.get("title"), "provider": prov,
+                       "cost": cost_total, "cookies": names,
+                       "log": log_rows}, f, indent=2, ensure_ascii=False)
         print("Ringkasan tersimpan di %s" % OUT_JSON)
         sys.exit(0 if logged_in else 2)
     finally:

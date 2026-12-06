@@ -45,6 +45,7 @@ jobs:
         env:
           BUX4BTC_USER: ${{ secrets.BUX4BTC_USER }}
           BUX4BTC_PASS: ${{ secrets.BUX4BTC_PASS }}
+          ANYSOLVER_KEY: ${{ secrets.ANYSOLVER_KEY }}
         run: python3 .github/scripts/trawl_login.py
 
       - name: Kumpulkan log container
