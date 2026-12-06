@@ -3,13 +3,7 @@ name: TRAWL-demo (uji bypass Cloudflare)
 # Demo manual saja — TIDAK jadwal, TIDAK mengganggu bot yang lain.
 # Menjalankan container TRAWL (ghcr.io/germondai/trawl) lalu menyapu
 # halaman yang dijaga anti-bot lewat POST /scrape.
-on:
-  workflow_dispatch:
-    inputs:
-      target:
-        description: "URL uji yang diharapkan terlindungi Cloudflare"
-        required: false
-        default: "https://nopecha.com/demo/cloudflare"
+on: workflow_dispatch
 
 jobs:
   demo:
@@ -55,7 +49,7 @@ jobs:
       - name: Uji scrape (2x per target: first + repeat)
         env:
           TARGET: ${{ github.event.inputs.target }}
-        run: python3 .github/scripts/trawl_demo.py "$TARGET"
+        run: python3 .github/scripts/trawl_demo.py "${TARGET:-https://nopecha.com/demo/cloudflare}"
 
       - name: Kumpulkan log container
         if: always()
