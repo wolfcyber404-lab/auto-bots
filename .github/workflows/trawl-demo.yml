@@ -46,7 +46,7 @@ jobs:
             exit 1
           fi
 
-      - name: Uji scrape (2x per target: first + repeat)
+      - name: "Uji scrape (2x per target: first + repeat)"
         env:
           TARGET: ${{ github.event.inputs.target }}
         run: python3 .github/scripts/trawl_demo.py "${TARGET:-https://nopecha.com/demo/cloudflare}"
