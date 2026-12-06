@@ -1,0 +1,63 @@
+name: TRAWL-login (demo login bux4btc)
+
+# Demo manual: login beneran ke bux4btc lewat TRAWL (Turnstile terpecahkan
+# di browser). Kredensial dari GitHub secret — tidak pernah di kode.
+on: workflow_dispatch
+
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull image TRAWL
+        run: docker pull ghcr.io/germondai/trawl:latest
+
+      - name: Jalankan container + tunggu /health
+        run: |
+          docker run -d --name trawl \
+            -p 127.0.0.1:8191:8191 \
+            --shm-size=1gb \
+            -e SESSION_CACHE_DRIVER=memory \
+            -e BROWSER_POOL_SIZE=1 \
+            -e BROWSER_SESSION_MAX_ENTRIES=4 \
+            -e METRICS_DASHBOARD_ENABLED=true \
+            ghcr.io/germondai/trawl:latest
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8191/health >/dev/null 2>&1; then
+              echo "health OK pada percobaan ke-$i"
+              ok=1
+              break
+            fi
+            sleep 5
+          done
+          curl -fsS http://127.0.0.1:8191/health || true
+          echo
+          if [ "$ok" != "1" ]; then
+            echo "::error::TRAWL /health tidak pernah siap"
+            docker logs trawl | tail -80
+            exit 1
+          fi
+
+      - name: "Demo login bux4btc (session + eval + klik)"
+        env:
+          BUX4BTC_USER: ${{ secrets.BUX4BTC_USER }}
+          BUX4BTC_PASS: ${{ secrets.BUX4BTC_PASS }}
+        run: python3 .github/scripts/trawl_login.py
+
+      - name: Kumpulkan log container
+        if: always()
+        run: docker logs trawl > trawl-container.log 2>&1 || true
+
+      - name: Upload hasil (JSON + HTML + log)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trawl-login
+          path: |
+            trawl-login.json
+            trawl-login-*.html
+            trawl-container.log
+          if-no-files-found: warn
