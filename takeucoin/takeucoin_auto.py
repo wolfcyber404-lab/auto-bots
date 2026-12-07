@@ -845,8 +845,20 @@ class TakeucoinBot(object):
     def run(self):
         run_min = int(self.cfg.get("run_minutes", 0))   # 0 = selamanya
         started = time.time()
-        notify_tg("🤖 takeucoin auto-all START (email %s)"
-                  % self.cfg.get("email", ""), force=True)
+        log("config: faucetpay=%s wd_main>=%d wd_faucet>=%d wd_surf>=%d "
+            "wd_offers>=%d | sleep=%ds buy_miner=%s task_ids=%s"
+            % (self.cfg.get("faucetpay_email") or "(KOSONG)",
+               self.cfg.get("wd_main_min", 500),
+               self.cfg.get("wd_faucet_min", 10),
+               self.cfg.get("wd_surfing_min", 10),
+               self.cfg.get("wd_offers_min", 50),
+               self.cfg.get("loop_sleep_sec", 300),
+               self.cfg.get("buy_miner", True),
+               self.cfg.get("task_ids", [2, 3])))
+        notify_tg("🤖 takeucoin auto-all START (email %s | WD -> %s)"
+                  % (self.cfg.get("email", ""),
+                     self.cfg.get("faucetpay_email") or "belum diisi"),
+                  force=True)
         log("=== START takeucoin auto-all ===")
         while not self.stop:
             try:
