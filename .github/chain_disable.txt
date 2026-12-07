@@ -7,8 +7,16 @@
 # Satu nama file per baris; '#' = komentar. Contoh:
 # gingerfaucet.yml
 #
-# Saat ini — cryptofisher.yml aktif NONAKTIF (migrasi ke PC APOTIK):
+# 07/12/2026 — migrasi ke PC APOTIK (semua sudah jalan & login OK di PC):
+#   cryptofisher.yml  — sudah NONAKTIF sejak migrasi CryptoFisher-PC
+#   scrapper.yml      — task PC "Scrapper"
+#   gingerfaucet.yml  — task PC "Gingerfaucet"
+#   catraid.yml       — task PC "CatRaid"
+#   taxi.yml          — task PC "CryptoTaxi"
+#   (guard job di workflow membaca baris ini untuk memblokir cron schedule;
+#    workflow juga dimatikan lewat API GitHub Actions)
 cryptofisher.yml
-#   Workflow ini TIDAK dihapus dulu: dibiarkan nonaktif 1-2 hari sebagai
-#   cadangan selama PC terbukti jalan, baru dihapus dari repo.
-#   (guard job di workflow membaca baris ini untuk memblokir cron schedule)
+scrapper.yml
+gingerfaucet.yml
+catraid.yml
+taxi.yml
