@@ -5,8 +5,8 @@
 name: CryptoFisher
 
 on:
-  schedule:
-    - cron: '10 */5 * * *' # tiap 5 jam (UTC)
+  # 07/12/2026: schedule DIHAPUS — bot sudah pindah ke PC APOTIK.
+  # (chain_disable.txt + run cancel tidak menghentikan cron GitHub)
   workflow_dispatch:
     inputs:
       run_seconds:

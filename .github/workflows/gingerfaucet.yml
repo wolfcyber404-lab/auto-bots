@@ -6,8 +6,8 @@
 name: Gingerfaucet
 
 on:
-  schedule:
-    - cron: '40 */5 * * *' # tiap 5 jam (UTC), digeser biar tidak tabrakan
+  # 07/12/2026: schedule DIHAPUS — bot sudah pindah ke PC APOTIK.
+  # (chain_disable.txt + run cancel tidak menghentikan cron GitHub)
   workflow_dispatch:
     inputs:
       run_seconds:
