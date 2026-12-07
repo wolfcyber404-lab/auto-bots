@@ -15,3 +15,11 @@ cookie.txt
 
 # log bot thecryptotaxi (jangan ter-commit)
 auto.log
+
+# takeucoin: kredensial & state jangan ter-commit (repo public)
+takeucoin/config.json
+takeucoin/bot_state.json
+takeucoin/bot_console.log
+# token Telegram + password akun PC (dipakai notify.py & install_*.ps1)
+secrets.env
+secrets.txt
