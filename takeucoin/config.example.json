@@ -6,6 +6,8 @@
   "social_username": "YOUR_X_OR_IG_USERNAME",
 
   "loop_sleep_sec": 300,
+  "max_sleep_sec": 900,
+  "http_retries": 3,
   "run_minutes": 0,
 
   "faucet_enabled": true,

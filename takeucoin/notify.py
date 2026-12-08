@@ -14,6 +14,7 @@ Isi secrets.env (satu baris satu variabel, boleh pakai # komentar):
 
 Anti-spam: minimal MIN_GAP detik antar pesan biasa;
 pakai send(..., force=True) untuk pesan penting (WD sukses, fatal).
+Kegagalan kirim TIDAK PERNAH menjatuhkan bot (retry 3x lalu dilewati).
 """
 import json
 import os
@@ -70,19 +71,27 @@ def send(text, force=False):
         "disable_web_page_preview": "true",
     }).encode()
     req = urllib.request.Request(url, data=data, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
-            body = json.loads(r.read().decode("utf-8", "replace"))
-        # jejak ke console (bot_console.log) -> tahu pesan terkirim atau tidak
-        print("[%s] notify -> ok=%s text=%s"
-              % (time.strftime("%Y-%m-%d %H:%M:%S"),
-                 body.get("ok"), str(text)[:70].replace("\n", " ")),
-              flush=True)
-        if body.get("ok"):
-            _last_sent[0] = time.time()
-            return True
-        return False
-    except Exception as e:
-        print("[%s] notify GAGAL: %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), e),
-              flush=True)
-        return False
+    # retry: handshake Telegram pernah timeout sekali -> pesan hilang
+    last = None
+    for i in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
+                body = json.loads(r.read().decode("utf-8", "replace"))
+            # jejak ke console (bot_console.log) -> tahu pesan terkirim/tidak
+            print("[%s] notify -> ok=%s text=%s"
+                  % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                     body.get("ok"), str(text)[:70].replace("\n", " ")),
+                  flush=True)
+            if body.get("ok"):
+                _last_sent[0] = time.time()
+                return True
+            return False                    # server jawab tapi menolak -> jangan ulang
+        except Exception as e:
+            last = e
+            print("[%s] notify GAGAL (try %d/3): %s"
+                  % (time.strftime("%Y-%m-%d %H:%M:%S"), i + 1, e), flush=True)
+            if i < 2:
+                time.sleep(3 * (i + 1))
+    print("[%s] notify GAGAL total: %s" % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                                           last), flush=True)
+    return False

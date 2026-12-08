@@ -147,6 +147,25 @@ def jdump(obj, n=220):
         return str(obj)[:n]
 
 
+def ok_resp(j):
+    """Cek sukses respons __apps dengan format apa pun yang dipakai situs ini.
+
+    Situs memakai dua bentuk:
+      {"success": true}                              (login, task, misi)
+      {"messages": {"resp": "success~9~true", ...}}   (faucet, game, WD, dll)
+    Pengecekan lama memakai '"success" in json.dumps(...)' — kebetulan benar
+    tapi bisa salah positif kalau pesan error memuat kata 'success'.
+    """
+    if not j or not isinstance(j, dict):
+        return False
+    if j.get("success") is True:
+        return True
+    resp = (j.get("messages") or {}).get("resp")
+    if isinstance(resp, str):
+        return resp.startswith("success")
+    return False
+
+
 # ---------------------------------------------------------------- bot
 class TakeucoinBot(object):
     def __init__(self, cfg):
@@ -169,24 +188,50 @@ class TakeucoinBot(object):
         self.game_idx = 0
         self.stop = False
         self.last_status = ""
+        # detik menuju klaim faucet berikutnya (dipakai untuk tidur adaptif)
+        self.faucet_in = None
 
     # ------------------------------------------------------- http dasar
     def _url(self, path):
         return path if path.startswith("http") else BASE + path
 
+    def _req(self, fn, what, tries=None):
+        """Jalankan request dengan retry + backoff.
+
+        Situs ini sering memutus koneksi di tengah (SSLError UNEXPECTED_EOF /
+        RemoteDisconnected), dan kalau itu kena di GET /sign-in/ atau POST
+        login, sesi langsung hilang. Retry 3x menutup hampir semua kasus.
+        """
+        n = tries or int(self.cfg.get("http_retries", 3))
+        last = None
+        for i in range(n):
+            try:
+                return fn()
+            except Exception as e:
+                last = e
+                log("%s gagal (try %d/%d): %s" % (what, i + 1, n, e))
+                if i < n - 1:
+                    time.sleep(2.0 * (i + 1))
+        raise last
+
     def get(self, path, params=None, headers=None, timeout=40):
         h = {"Referer": BASE + "/dashboard/"}
         if headers:
             h.update(headers)
-        return self.s.get(self._url(path), params=params, headers=h,
-                          timeout=timeout)
+        url = self._url(path)
+        return self._req(
+            lambda: self.s.get(url, params=params, headers=h,
+                               timeout=timeout),
+            "GET %s" % path)
 
     def post(self, path, data=None, headers=None, timeout=40):
         h = {"Referer": BASE + "/dashboard/"}
         if headers:
             h.update(headers)
-        return self.s.post(self._url(path), data=data, headers=h,
-                           timeout=timeout)
+        url = self._url(path)
+        return self._req(
+            lambda: self.s.post(url, data=data, headers=h, timeout=timeout),
+            "POST %s" % path)
 
     # ------------------------------------------------------- auth / emtoken
     @staticmethod
@@ -223,6 +268,16 @@ class TakeucoinBot(object):
         return None
 
     def login(self):
+        # 2 percobaan: POST login pernah gagal karena koneksi terputus
+        # di tengah (bukan karena password salah) -> langsung retry
+        for i in range(2):
+            if self._login_once():
+                return True
+            if i == 0:
+                time.sleep(3)
+        return False
+
+    def _login_once(self):
         email = self.cfg.get("email", "")
         log("login %s ..." % email)
         try:
@@ -367,7 +422,7 @@ class TakeucoinBot(object):
             j = self.api("ug-Fr3En9", page="/dashboard/games/energy/",
                          ge_code=code)
             log("energy mission %s -> %s" % (code, jdump(j)))
-            if j and (j.get("success") or "success" in json.dumps(j)):
+            if ok_resp(j):
                 got += 1
         return got
 
@@ -379,8 +434,11 @@ class TakeucoinBot(object):
         m = re.search(r'fdt="(\d+)"', html)
         fdt = int(m.group(1)) if m else 0
         if fdt > 0:
+            self.faucet_in = fdt
             log("faucet cooldown %d dtk" % fdt)
             return fdt
+        # siap diklaim -> setelah sukses cooldown 3600 dtk (60 menit)
+        self.faucet_in = 3600
 
         # 1) create -> {status:yes, response:{fid,url}}
         try:
@@ -393,6 +451,7 @@ class TakeucoinBot(object):
         log("faucet create: %s" % jdump(j))
         if str(j.get("status")).lower() != "yes":
             # kemungkinan besar cooldown / vercode belum bisa dibuat
+            self.faucet_in = 300
             return -1
         fid = (j.get("response") or {}).get("fid") or ""
 
@@ -412,6 +471,7 @@ class TakeucoinBot(object):
             except Exception as e:
                 log("faucet get gagal: %s" % e)
         if not vercode:
+            self.faucet_in = 300
             return -1
 
         # jumlah reward dihitung sebagai delta balance (riwayat global
@@ -515,8 +575,7 @@ class TakeucoinBot(object):
             j = self.api("ug-RdMK3y", page="/dashboard/games/redeems/",
                          rk_amount=want)
             log("redeem %d key <- %d frag: %s" % (want, cost, jdump(j)))
-            if not j or not (j.get("success")
-                             or "success" in json.dumps(j).lower()):
+            if not ok_resp(j):
                 break
             keys += want
             frags -= cost
@@ -531,11 +590,8 @@ class TakeucoinBot(object):
             j = self.api("ug-R3mLo7", page="/dashboard/games/redeems/",
                          gl_loot="1515")
             log("open Small Lootbox (%d keys): %s" % (keys, jdump(j)))
-            if not j:
-                break
-            blob = json.dumps(j).lower()
-            if not (j.get("success") or "success" in blob):
-                log("lootbox ditolak: %s" % blob[:160])
+            if not ok_resp(j):
+                log("lootbox ditolak: %s" % jdump(j, 160))
                 break
             rew = (j.get("messages") or {}).get("rewards") or {}
             log("lootbox reward: %s" % jdump(rew, 300))
@@ -615,7 +671,7 @@ class TakeucoinBot(object):
             j = self.api("ut-2B7tSk", page="/dashboard/earns/tasks/",
                          ts_value=user, ts_id=tid)
             log("task %s (%s) -> %s" % (tid, user, jdump(j)))
-            if j and (j.get("success") or "success" in json.dumps(j).lower()):
+            if ok_resp(j):
                 self.state[key] = True
                 done += 1
                 save_state(self.state)
@@ -635,29 +691,31 @@ class TakeucoinBot(object):
         if re.search(r'mssbb_status\s+off', html):
             j = self.api("um-A4dbA7", page="/dashboard/mining/")
             log("mining battery (off): %s" % jdump(j))
-            if j and "success" in json.dumps(j).lower():
+            if ok_resp(j):
                 notify_tg("🔋 takeucoin mining battery ON (12 jam)")
         else:
             m = re.search(r'mssbb_status\s+on.*?(\d+h\s*\d+m)', html, re.S)
             log("mining battery ON%s" % (" sisa " + m.group(1) if m else ""))
 
-        # beli miner termurah kalau spend mencukupi
+        # beli miner kalau spend mencukupi (termurah dulu; kalau kode itu
+        # gagal karena stok/kode, coba satu kode berikutnya — maks 2 percobaan
+        # supaya tidak spam endpoint kalau memang ditolak server)
         if self.cfg.get("buy_miner", True):
+            spend = bal.get("spend", 0)
+            tried = 0
             for code, price in MINERS:
-                if bal.get("spend", 0) >= price:
-                    j = self.api("um-P4yS7r", page="/dashboard/mining/store/",
-                                 mse_type="miner", mse_code=code)
-                    log("beli miner %s (%d spend): %s" % (code, price, jdump(j)))
-                    if j and ("success" in json.dumps(j).lower()
-                              or j.get("success")):
-                        self.tot["miners_bought"] += 1
-                        notify_tg("⛏️ takeucoin beli miner %s (-%d spend)"
-                                  % (code, price), force=True)
-                        time.sleep(random.uniform(1.5, 3.0))
-                        break
-                    # gagal -> jangan coba miner lain yang lebih mahal
+                if spend < price or tried >= 2:
                     break
-                break  # hanya cek harga termurah dulu
+                tried += 1
+                j = self.api("um-P4yS7r", page="/dashboard/mining/store/",
+                             mse_type="miner", mse_code=code)
+                log("beli miner %s (%d spend): %s" % (code, price, jdump(j)))
+                if ok_resp(j):
+                    self.tot["miners_bought"] += 1
+                    notify_tg("⛏️ takeucoin beli miner %s (-%d spend)"
+                              % (code, price), force=True)
+                    time.sleep(random.uniform(1.5, 3.0))
+                    break
 
         # equip miner yang belum terpasang
         inv = self.page("/dashboard/mining/inventory/")
@@ -668,7 +726,7 @@ class TakeucoinBot(object):
             j = self.api("um-3Qp17m", page="/dashboard/mining/inventory/",
                          mie_id=p[1])
             log("equip miner %s -> %s" % (p[1][:24], jdump(j)))
-            if not j or "success" not in json.dumps(j).lower():
+            if not ok_resp(j):
                 break
             time.sleep(random.uniform(1.0, 2.0))
 
@@ -679,17 +737,17 @@ class TakeucoinBot(object):
         if bal.get("faucet", 0) >= self.cfg.get("wd_faucet_min", 10):
             j = self.api("ut-Fc7W1T", page="/dashboard/earns/faucet/")
             log("faucet -> main (%.2f): %s" % (bal["faucet"], jdump(j)))
-            if j and "success" in json.dumps(j).lower():
+            if ok_resp(j):
                 moved.append("faucet %.2f" % bal["faucet"])
         if bal.get("surfing", 0) >= self.cfg.get("wd_surfing_min", 10):
             j = self.api("ut-SrFW17", page="/dashboard/earns/surfing/")
             log("surfing -> main (%.2f): %s" % (bal["surfing"], jdump(j)))
-            if j and "success" in json.dumps(j).lower():
+            if ok_resp(j):
                 moved.append("surfing %.2f" % bal["surfing"])
         if bal.get("offers", 0) >= self.cfg.get("wd_offers_min", 50):
             j = self.api("ut-O0fW1T", page="/dashboard/earns/offers/")
             log("offers -> spend (%.2f): %s" % (bal["offers"], jdump(j)))
-            if j and "success" in json.dumps(j).lower():
+            if ok_resp(j):
                 moved.append("offers %.2f" % bal["offers"])
         return moved
 
@@ -709,8 +767,7 @@ class TakeucoinBot(object):
         log("WD %.2f coins -> %s : %s" % (amount, address, jdump(j)))
         if not j:
             return False
-        blob = json.dumps(j)
-        if "success" in blob.lower():
+        if ok_resp(j):
             self.tot["withdrawals"] += 1
             self.tot["wd_total_usd"] = round(
                 self.tot.get("wd_total_usd", 0) + amount * 0.001, 4)
@@ -718,7 +775,7 @@ class TakeucoinBot(object):
             notify_tg("💰 takeucoin WD SUKSES: %.2f coins ($%.4f) -> %s"
                       % (amount, amount * 0.001, address), force=True)
             return True
-        log("WD ditolak: %s" % blob[:250])
+        log("WD ditolak: %s" % jdump(j, 250))
         return False
 
     def roulette(self, bal):
@@ -726,10 +783,11 @@ class TakeucoinBot(object):
             return False
         j = self.api("ut-P1yRLt", page="/dashboard/earns/roulette/")
         log("roulette (%d ticket): %s" % (bal["tickets"], jdump(j)))
-        return bool(j and "success" in json.dumps(j).lower())
+        return ok_resp(j)
 
     # ------------------------------------------------------- siklus utama
     def cycle(self):
+        self.faucet_in = None          # diisi ulang oleh faucet_claim()
         dash = self.page("/dashboard/")
         if not dash or not self._is_auth(dash):
             log("sesi mati -> login ulang")
@@ -744,26 +802,28 @@ class TakeucoinBot(object):
             % (bal["main"], bal["spend"], bal["faucet"], bal["surfing"],
                bal["offers"], bal["tickets"]))
 
-        # 1. energy missions (Ready saja)
+        # 1. faucet & surfing & mining DULU supaya progress misi harian
+        #    (klaim faucet 5x, surfing 5x, 10x block reward) langsung tercapai
+        #    dan bisa diklaim di siklus YANG SAMA -> energy cepat masuk
+        if self.cfg.get("faucet_enabled", True) and not self.stop:
+            self.faucet_claim()
+
+        # 2. surfing
+        if self.cfg.get("surfing_enabled", True) and not self.stop:
+            self.surf()
+
+        # 3. mining
+        if self.cfg.get("mining_enabled", True) and not self.stop:
+            dash = self.page("/dashboard/")
+            self.mining(self.balances(dash))
+
+        # 4. energy missions yang sekarang Ready (setelah aktivitas di atas)
         e_html = self.page("/dashboard/games/energy/")
         if e_html:
             n = self.claim_energy_missions(e_html)
             if n:
                 log("energy mission diklaim: %d" % n)
                 e_html = self.page("/dashboard/games/energy/")
-
-        # 2. faucet
-        if self.cfg.get("faucet_enabled", True) and not self.stop:
-            self.faucet_claim()
-
-        # 3. surfing
-        if self.cfg.get("surfing_enabled", True) and not self.stop:
-            self.surf()
-
-        # 4. mining
-        if self.cfg.get("mining_enabled", True) and not self.stop:
-            dash = self.page("/dashboard/")
-            self.mining(self.balances(dash))
 
         # 5. games (energy dari misi di atas)
         if self.cfg.get("games_enabled", True) and not self.stop:
@@ -813,12 +873,22 @@ class TakeucoinBot(object):
         return self.next_sleep(bal)
 
     def next_sleep(self, bal):
-        """Tidur sampai aktivitas berikutnya layak dicoba."""
+        """Tidur sampai aktivitas berikutnya layak dicoba.
+
+        Dulu selalu loop_sleep_sec (300 dtk) -> 12 request/jam walau faucet
+        masih cooldown 60 menit dan energy 0. Pola itulah yang memicu
+        SSLError/RemoteDisconnected berulang. Sekarang ikuti sisa cooldown
+        faucet: bangun 60 dtk sebelum bisa klaim lagi, dengan batas
+        max_sleep_sec supaya battery/missions tetap terpantau.
+        """
         base = int(self.cfg.get("loop_sleep_sec", 300))
-        # kalau faucet masih cooldown dan energy 0 -> tidur lebih lama
-        if bal.get("main", 0) < self.cfg.get("wd_main_min", 500):
-            return base
-        return base
+        max_sleep = int(self.cfg.get("max_sleep_sec", 900))
+        fdt = self.faucet_in
+        if fdt and fdt > 0:
+            wait = fdt - 60                 # bangun tepat sebelum cooldown habis
+        else:
+            wait = base                     # faucet tidak terbaca -> interval normal
+        return max(60, min(wait, max_sleep))
 
     def maybe_summary(self, bal):
         key = "last_summary"
@@ -860,17 +930,26 @@ class TakeucoinBot(object):
                      self.cfg.get("faucetpay_email") or "belum diisi"),
                   force=True)
         log("=== START takeucoin auto-all ===")
+        fails = 0                      # penghitung kegagalan beruntun (backoff)
         while not self.stop:
             try:
                 wait = self.cycle()
+                # cycle() = 600 cuma kalau login gagal -> perlakukan sbg gagal
+                if wait == 600:
+                    fails += 1
+                    wait = min(60 * (2 ** min(fails, 4)), 1800)
+                else:
+                    fails = 0
             except requests.RequestException as e:
-                log("jaringan error: %s" % e)
-                wait = 60
+                fails += 1
+                log("jaringan error (gagal ke-%d): %s" % (fails, e))
+                wait = min(60 * (2 ** min(fails, 4)), 1800)
             except Exception as e:
                 import traceback
-                log("ERROR: %s" % e)
+                fails += 1
+                log("ERROR (ke-%d): %s" % (fails, e))
                 traceback.print_exc()
-                wait = 120
+                wait = min(120 * (2 ** min(fails, 4)), 1800)
             if run_min and (time.time() - started) >= run_min * 60:
                 log("run_minutes=%d tercapai -> berhenti" % run_min)
                 break
