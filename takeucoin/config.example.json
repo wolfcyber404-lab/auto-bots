@@ -17,6 +17,7 @@
   "mining_enabled": true,
   "tasks_enabled": true,
   "task_ids": [2, 3],
+  "streak_enabled": true,
   "auto_withdraw": true,
   "buy_miner": true,
 

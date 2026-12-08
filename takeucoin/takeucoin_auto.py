@@ -415,9 +415,14 @@ class TakeucoinBot(object):
     def claim_energy_missions(self, html):
         """Klaim misi energy yang berstatus Ready (punya input ge_code)."""
         got = 0
+        # dua bentuk atribut yang pernah muncul: name dulu / value dulu
         codes = re.findall(r'name="ge_code"\s+value="([^"]+)"', html or "")
-        # juga versi value sebelum name
         codes += re.findall(r'value="([^"]+)"\s+name="ge_code"', html or "")
+        # jaring pengaman: tag input apa pun yang memuat ge_code
+        for tag in re.findall(r"<input[^>]*ge_code[^>]*>", html or ""):
+            v = re.search(r'value="([^"]+)"', tag)
+            if v:
+                codes.append(v.group(1))
         for code in dict.fromkeys(codes):
             j = self.api("ug-Fr3En9", page="/dashboard/games/energy/",
                          ge_code=code)
@@ -802,6 +807,10 @@ class TakeucoinBot(object):
             % (bal["main"], bal["spend"], bal["faucet"], bal["surfing"],
                bal["offers"], bal["tickets"]))
 
+        # 0. weekly streak check-in (butuh dash pertama, tanpa request tambahan)
+        if self.cfg.get("streak_enabled", True) and not self.stop:
+            self.weekly_streak(dash)
+
         # 1. faucet & surfing & mining DULU supaya progress misi harian
         #    (klaim faucet 5x, surfing 5x, 10x block reward) langsung tercapai
         #    dan bisa diklaim di siklus YANG SAMA -> energy cepat masuk
@@ -890,6 +899,54 @@ class TakeucoinBot(object):
             wait = base                     # faucet tidak terbaca -> interval normal
         return max(60, min(wait, max_sleep))
 
+    def weekly_streak(self, dash):
+        """Klaim check-in Weekly Streak di dashboard (D1 30 ... D6 180 coins,
+        D7 x1 roulette ticket) — +10 poin kontes.
+
+        Syarat situs: "Earn or Deposit 1000 Coins or more to be able to
+        check-in today." Selama syarat belum terpenuhi, tombolnya tidak ada
+        di HTML (dicek dari teks infobox). Kalau sudah ada, tombolnya memakai
+        handler generik (_pigeon pid="app/hash") seperti form lain.
+        """
+        h = dash or ""
+        if "to be able to check-in" in h:
+            return False                     # syarat 1000 coins belum terpenuhi
+        i = h.find("Weekly Streak")
+        if i < 0:
+            return False
+        seg = h[i:i + 8000]
+        if "dsc_item" not in seg:
+            return False
+        m = re.search(r'<div class="p_for" pid="([A-Za-z0-9_-]+)/[0-9a-f]{16,}"',
+                      seg)
+        if not m:
+            log("weekly streak: syarat terpenuhi tapi tombol tidak dikenali")
+            notify_tg("🗓️ takeucoin: check-in Weekly Streak SIAP diklaim "
+                      "(buka dashboard untuk lihat tombolnya)")
+            return False
+        j = self.api(m.group(1), page="/dashboard/")
+        log("weekly streak check-in -> %s" % jdump(j))
+        if ok_resp(j):
+            notify_tg("🗓️ takeucoin weekly streak check-in SUKSES", force=True)
+            return True
+        log("weekly streak ditolak: %s" % jdump(j, 200))
+        return False
+
+    def contest(self):
+        """Posisi di Weekly Activity Contest — hadiah dibayar otomatis di
+        akhir periode (Rank 1 = 625, Rank 2 = 375, ... sampai Rank 100).
+        Dipakai di ringkasan supaya tahu apakah masih masuk zona hadiah.
+        """
+        try:
+            h = self.page("/dashboard/contests/activity/")
+        except Exception as e:
+            log("kontes gagal: %s" % e)
+            return None, None
+        m = re.search(r"Your Points:\s*([\d.]+)\s*Rank:\s*#(\d+)", h or "")
+        if not m:
+            return None, None
+        return float(m.group(1)), int(m.group(2))
+
     def maybe_summary(self, bal):
         key = "last_summary"
         now = time.time()
@@ -897,19 +954,28 @@ class TakeucoinBot(object):
             return
         self.state[key] = now
         t = self.tot
-        notify_tg(
+        pts, rank = self.contest()
+        kontes = ("%.1f poin, rank #%s" % (pts, rank)) if rank else "n/a"
+        msg = (
             "📊 takeucoin ringkasan\n"
             "main %.2f | spend %.2f | faucet %.2f\n"
             "faucet klaim: %d (+%.2f coins)\n"
             "game menang: %d | lootbox: %d | miner: %d\n"
-            "WD: %d ($%.4f)"
+            "WD: %d ($%.4f)\n"
+            "kontes mingguan: %s"
             % (bal.get("main", 0), bal.get("spend", 0),
                bal.get("faucet", 0),
                t.get("faucet_claims", 0), t.get("faucet_coins", 0),
                t.get("games_won", 0), t.get("loot_opened", 0),
                t.get("miners_bought", 0),
-               t.get("withdrawals", 0), t.get("wd_total_usd", 0)),
-            force=True)
+               t.get("withdrawals", 0), t.get("wd_total_usd", 0),
+               kontes))
+        notify_tg(msg, force=True)
+        # peringatan kalau keluar dari zona hadiah (rank > 100)
+        if rank and rank > 100:
+            notify_tg("⚠️ takeucoin kontes: rank #%d (di luar zona hadiah "
+                      "top-100) — gencarkan faucet/surfing/game" % rank,
+                      force=True)
 
     # ------------------------------------------------------- main loop
     def run(self):
