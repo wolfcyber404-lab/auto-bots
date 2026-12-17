@@ -1,0 +1,29 @@
+Traceback (most recent call last):
+  File "C:\Users\botkasir\spaceshooter\ss_view2.py", line 44, in <module>
+    main()
+  File "C:\Users\botkasir\spaceshooter\ss_view2.py", line 12, in main
+    browser = p.chromium.connect_over_cdp("http://127.0.0.1:%d" % PORT)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\Python312\Lib\site-packages\playwright\sync_api\_generated.py", line 3968, in connect_over_cdp
+    self._sync(
+  File "C:\Program Files\Python312\Lib\site-packages\playwright\_impl\_sync_base.py", line 124, in _sync
+    return task.result()
+           ^^^^^^^^^^^^^
+  File "C:\Program Files\Python312\Lib\site-packages\playwright\_impl\browser_type.py", line 408, in connect_over_cdp
+    result = await self._channel.connectOverCDP(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\Python312\Lib\site-packages\playwright\_impl\channel_owner.py", line 398, in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+  File "C:\Program Files\Python312\Lib\site-packages\playwright\_impl\channel_owner.py", line 387, in finish
+    raise e from None
+  File "C:\Program Files\Python312\Lib\site-packages\playwright\_impl\channel_owner.py", line 352, in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\Python312\Lib\site-packages\playwright\_impl\utils\zones.py", line 58, in run_async
+    return await func()
+           ^^^^^^^^^^^^
+playwright._impl._errors.Error: BrowserType.connect_over_cdp: connect ECONNREFUSED 127.0.0.1:9224
+Call log:
+  - <ws preparing> retrieving websocket url from http://127.0.0.1:9224
+

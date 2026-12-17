@@ -1,0 +1,307 @@
+{
+  "imgs": [
+    {
+      "src": "data:image/svg+xml,%3Csvg viewBox='0 0 16 17' version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w",
+      "x": 1266,
+      "y": 744.5,
+      "w": 16,
+      "h": 17,
+      "nw": 141,
+      "nh": 150
+    },
+    {
+      "src": "https://cdn.adslab.me/adchoices/alicon.svg",
+      "x": 806.5,
+      "y": 413,
+      "w": 14,
+      "h": 14,
+      "nw": 183,
+      "nh": 158
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246013133_5y98za.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246010163_7bufm.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246033719_02z73s.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246008759_1ro4n.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246007818_ubu6c.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246010479_lwfzp.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246023288_4xgfp6.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246034572_a5skfk.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    },
+    {
+      "src": "https://c2.adslab.me/6grid_strict_1797246029641_0xqpv5.gif",
+      "x": 533,
+      "y": 408,
+      "w": 292,
+      "h": 92,
+      "nw": 300,
+      "nh": 100
+    }
+  ],
+  "tiles": [
+    {
+      "x": 533,
+      "y": 433,
+      "w": 292,
+      "h": 75,
+      "op": 0.001,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 727.640625,
+      "y": 433,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 1,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 538.84375,
+      "y": 464.5,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 0,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 630.3125,
+      "y": 470.5,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 1,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 630.3125,
+      "y": 433,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 1,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 643.953125,
+      "y": 439,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 0,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 533,
+      "y": 470.5,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 1,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 727.640625,
+      "y": 470.5,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 1,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 533,
+      "y": 433,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 1,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 553.4375,
+      "y": 448.75,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 0,
+      "bg": "none",
+      "html": ""
+    },
+    {
+      "x": 658.546875,
+      "y": 446.5,
+      "w": 97.3125,
+      "h": 37.5,
+      "op": 0,
+      "bg": "none",
+      "html": ""
+    }
+  ],
+  "session": {
+    "success": true,
+    "status": "pending",
+    "elementsMap": [
+      {
+        "id": "5128366f-abc0-45be-ad43-9faa19346be2",
+        "css": {
+          "top": "0%",
+          "left": "66.66%"
+        }
+      },
+      {
+        "id": "0b9df1da-7ba5-4774-b8a4-72ea3fb332b7",
+        "css": {
+          "top": "42%",
+          "left": "2%",
+          "opacity": 0,
+          "zIndex": -1,
+          "pointerEvents": "none"
+        }
+      },
+      {
+        "id": "543dadd2-dfd3-49f7-9d68-b23250083266",
+        "css": {
+          "top": "50%",
+          "left": "33.33%"
+        }
+      },
+      {
+        "id": "7a4f065e-a8de-4a06-8fa1-86b47b10da31",
+        "css": {
+          "top": "0%",
+          "left": "33.33%"
+        }
+      },
+      {
+        "id": "b8a048de-5c7d-4e7d-9005-839659241a9c",
+        "css": {
+          "top": "8%",
+          "left": "38%",
+          "opacity": 0,
+          "zIndex": -1,
+          "pointerEvents": "none"
+        }
+      },
+      {
+        "id": "1d213cd6-704d-4e13-853d-f9b303d67bb4",
+        "css": {
+          "top": "50%",
+          "left": "0%"
+        }
+      },
+      {
+        "id": "b3b41088-2299-4354-ba85-a2c0337fb8e6",
+        "css": {
+          "top": "50%",
+          "left": "66.66%"
+        }
+      },
+      {
+        "id": "828ae87b-667e-4d6e-88fa-9c3a31e8318a",
+        "css": {
+          "top": "0%",
+          "left": "0%"
+        }
+      },
+      {
+        "id": "0091173f-6095-4fd4-a8f8-b3566498d639",
+        "css": {
+          "top": "21%",
+          "left": "7%",
+          "opacity": 0,
+          "zIndex": -1,
+          "pointerEvents": "none"
+        }
+      },
+      {
+        "id": "2662b555-5475-45f2-a054-b68a291364c2",
+        "css": {
+          "top": "18%",
+          "left": "43%",
+          "opacity": 0,
+          "zIndex": -1,
+          "pointerEvents": "none"
+        }
+      }
+    ],
+    "captchaUrl": "https://c2.adslab.me/6grid_strict_1797246009523_61imql.gif",
+    "base64Traps": [
+      "https://c2.adslab.me/6grid_strict_1797246013133_5y98za.gif",
+      "https://c2.adslab.me/6grid_strict_1797246010163_7bufm.gif",
+      "https://c2.adslab.me/6grid_strict_1797246033719_02z73s.gif",
+      "https://c2.adslab.me/6grid_strict_1797246008759_1ro4n.gif"
+    ],
+    "gifTraps": [
+      "https://c2.adslab.me/6grid_strict_1797246007818_ubu6c.gif",
+      "https://c2.adslab.me/6grid_strict_1797246010479_lwfzp.gif",
+      "https://c2.adslab.me/6grid_strict_1797246023288_4xgfp6.gif",
+      "https://c2.adslab.me/6grid_strict_1797246034572_a5skfk.gif",
+      "https://c2.adslab.me/6grid_strict_1797246029641_0xqpv5.gif"
+    ],
+    "expectedLength": 3
+  }
+}
