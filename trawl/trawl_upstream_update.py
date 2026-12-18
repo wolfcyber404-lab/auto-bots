@@ -67,8 +67,9 @@ def wsl(cmd, timeout=60):
 
 
 def local_digest():
+    # Bandingkan RepoDigest (bukan .Id) -> sama dgn digest manifest GHCR
     out = wsl("docker inspect -f %s %s" %
-              ("'{{.Id}}'", IMAGE), timeout=60)
+              ("'{{index .RepoDigests 0}}'", IMAGE), timeout=60)
     m = re.search(r"sha256:[0-9a-f]{64}", out)
     return m.group(0) if m else ""
 
@@ -80,8 +81,9 @@ def upload_script():
                     WSL_SCRIPT_LOCAL, SSH_HOST + ":" + WSL_SCRIPT_REMOTE_WIN],
                    capture_output=True, timeout=60, env=env)
     # salin dari /mnt/c ke /root di WSL
-    wsl("cp %s /root/trawl_update_wsl.sh" % WSL_SCRIPT_REMOTE, timeout=60)
-    wsl("chmod +x /root/trawl_update_wsl.sh", timeout=30)
+    # WSL cold-start di APOTIK bisa ±35 dtk -> beri napas
+    wsl("cp %s /root/trawl_update_wsl.sh" % WSL_SCRIPT_REMOTE, timeout=120)
+    wsl("chmod +x /root/trawl_update_wsl.sh", timeout=120)
     # pastikan key vision tersimpan sbg fallback di WSL
     return True
 
